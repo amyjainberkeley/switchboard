@@ -56,6 +56,7 @@ class CloudTest(unittest.TestCase):
             f.write(line('assistant', cwd=self.work, message={'stop_reason': 'tool_use', 'content': [{'type': 'tool_use'}]}))
         cloud.SENT.clear()
         core.set_setting(cloud.KEY, {'on': False})
+        core.write_json(core.data_path(cloud.MOVES_FILE), {})
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -78,6 +79,8 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(kw['cwd'], self.work)
         self.assertEqual(cloud.tick(SHUT_ON_BATTERY, [self.chat], claude='/bin/claude', start=start, snap=NO_COPY), [])
         self.assertEqual(len(start.calls), 1)
+        self.assertEqual([(m['folder'], m['where'], m['link']) for m in cloud.moves()][-1:],
+                         [('repo', "Claude's cloud", 'https://claude.ai/code/session_test1')])
 
     def test_lid_open_or_on_power_starts_nothing(self):
         cloud.turn(True)
@@ -169,7 +172,8 @@ class CloudTest(unittest.TestCase):
             f.write('v2 not committed\n')
         box = os.path.join(self.tmp, 'sandbox')
         run = ('sh -c \'git clone -q -b "$SWITCHBOARD_CLOUD_BRANCH" "$SWITCHBOARD_CLOUD_REPO" %s && '
-               'test -n "$SWITCHBOARD_CLOUD_PROMPT" && echo "Box ready: https://sandbox.example/box1"\'' % box)
+               'test -n "$SWITCHBOARD_CLOUD_PROMPT" && test -f "$SWITCHBOARD_CLOUD_CHAT" && '
+               'test "$SWITCHBOARD_CLOUD_CHAT_ID" = chat-1 && test -d "$SWITCHBOARD_CLOUD_FOLDER" && echo "Box ready: https://sandbox.example/box1"\'' % box)
         cloud.turn(True, run=run)
         with unittest.mock.patch.object(cloud, '_note_blob', return_value=None):
             links = cloud.tick(SHUT_ON_BATTERY, [self.chat])
@@ -182,6 +186,106 @@ class CloudTest(unittest.TestCase):
             cloud.turn(True, run='   ')
         self.assertEqual(cloud.start_own(['/bin/sh', '-c', 'exit 0'], self.work, dict(os.environ)), 'started')
         self.assertIsNone(cloud.start_own(['/bin/sh', '-c', 'exit 3'], self.work, dict(os.environ)))
+
+    def _fake_remote(self, system):
+        """An ssh that runs the remote side here, in a home of its own, and says it is `system`; tmux is recorded."""
+        far = os.path.join(self.tmp, 'far-' + system)
+        bin_dir = os.path.join(far, 'bin')
+        os.makedirs(os.path.join(far, 'home'))
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, 'tmux'), 'w') as f:
+            f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > %s\n' % os.path.join(far, 'tmux-args'))
+        ssh = os.path.join(far, 'ssh')
+        with open(ssh, 'w') as f:
+            f.write('#!/bin/sh\nwhile [ "$1" = -o ]; do shift 2; done\nshift\n'
+                    '[ "$1" = "uname -s" ] && { echo %s; exit 0; }\n'
+                    'unset CLAUDE_CONFIG_DIR\n'          # that machine's own, not this test run's
+                    'HOME=%s PATH=%s:$PATH exec /bin/sh -c "$1"\n'
+                    % (system, os.path.join(far, 'home'), bin_dir))
+        os.chmod(ssh, 0o755)
+        os.chmod(os.path.join(bin_dir, 'tmux'), 0o755)
+        return far, ssh
+
+    def _project(self):
+        for name, text in (('app.py', 'v2 not committed\n'), ('.env', 'SECRET=1\n')):
+            with open(os.path.join(self.work, name), 'w') as f:
+                f.write(text)
+        os.makedirs(os.path.join(self.work, 'node_modules', 'pkg'))
+        with open(os.path.join(self.work, 'node_modules', 'pkg', 'built.node'), 'w') as f:
+            f.write('mac build\n')
+
+    def test_ssh_to_a_mac_copies_everything_but_secrets_and_resumes_the_chat_itself(self):
+        self._project()
+        far, ssh = self._fake_remote('Darwin')
+        line = cloud.start_ssh('me@box.example', cloud.chat_facts(self.chat), self.chat, ssh=ssh)
+        self.assertEqual(line, 'ssh -t me@box.example tmux attach -t sb-chat1')
+        dest = os.path.realpath(self.work)          # the same path, made there: here it is the same folder
+        slug = ''.join(c if c.isalnum() else '-' for c in dest)
+        with open(os.path.join(far, 'home', '.claude', 'projects', slug, 'chat-1.jsonl'), 'rb') as f, \
+                open(self.chat, 'rb') as g:
+            self.assertEqual(f.read(), g.read())
+        with open(os.path.join(far, 'tmux-args')) as f:
+            args = f.read()
+        self.assertIn("claude --resume chat-1 'The Mac this chat was on went to sleep", args)
+
+    def test_ssh_to_linux_leaves_system_builds_and_secrets(self):
+        self._project()
+        far, ssh = self._fake_remote('Linux')
+        dest_home = os.path.join(far, 'home')
+        os.chmod(self.work, 0o555)                  # the same path can't be written there: it goes to ~/repo
+        try:
+            line = cloud.start_ssh('box', cloud.chat_facts(self.chat), self.chat, ssh=ssh)
+        finally:
+            os.chmod(self.work, 0o755)
+        self.assertTrue(line)
+        copied = os.path.join(dest_home, 'repo')
+        self.assertFalse(os.path.exists(os.path.join(os.getcwd(), 'app.py')))   # never where the command started
+        self.assertTrue(os.path.exists(os.path.join(copied, 'app.py')))
+        self.assertFalse(os.path.exists(os.path.join(copied, '.env')))
+        self.assertFalse(os.path.exists(os.path.join(copied, 'node_modules')))
+        slug = ''.join(c if c.isalnum() else '-' for c in os.path.realpath(copied))
+        self.assertTrue(os.path.exists(os.path.join(dest_home, '.claude', 'projects', slug, 'chat-1.jsonl')))
+
+    def test_ssh_host_is_never_an_option(self):
+        with self.assertRaises(core.SwitchError):
+            cloud.turn(True, ssh='-oProxyCommand=touch')
+
+    def _answers(self, *words):
+        said, left = [], list(words)
+        return said, (lambda q: (said.append(q), left.pop(0))[1]), said.append
+
+    def test_setup_picks_an_aws_instance_checks_it_and_turns_on(self):
+        listed = subprocess.CompletedProcess([], 0, stdout=b'i-0abc\tec2-1-2-3-4.compute.amazonaws.com\tLinux/UNIX\tbox\n'
+                                                           b'i-0def\t\tLinux/UNIX\tprivate-only\n')
+        hosts = []
+
+        def on(host, script, data=None, timeout=None):
+            hosts.append(host)
+            return 'Linux' if script == 'uname -s' else 'claude\ntmux'
+        said, ask, say = self._answers('2', '1', '', 'n')
+        s = cloud.setup(ask=ask, say=say, run=lambda argv, **kw: listed, on=on)
+        self.assertEqual(s['ssh'], 'ec2-user@ec2-1-2-3-4.compute.amazonaws.com')
+        self.assertFalse(s['secrets'])
+        self.assertEqual(set(hosts), {'ec2-user@ec2-1-2-3-4.compute.amazonaws.com'})
+        self.assertFalse(any('private-only' in w for w in said))      # no public name: no row
+
+    def test_setup_turns_nothing_on_when_the_machine_lacks_claude(self):
+        said, ask, say = self._answers('2', 'me@box.example')
+
+        def on(host, script, data=None, timeout=None):
+            return 'Darwin' if script == 'uname -s' else 'tmux'
+        self.assertIsNone(cloud.setup(ask=ask, say=say, run=lambda argv, **kw: subprocess.CompletedProcess([], 255),
+                                      on=on))
+        self.assertFalse(cloud.setting()['on'])
+        self.assertTrue(any('install.sh' in w for w in said))
+
+    def test_setup_own_command(self):
+        said, ask, say = self._answers('3', 'e2b-start --template mine')
+        self.assertEqual(cloud.setup(ask=ask, say=say)['run'], 'e2b-start --template mine')
+
+    def test_aws_users(self):
+        self.assertEqual(cloud.aws_user('Linux/UNIX', 'ubuntu-dev'), 'ubuntu')
+        self.assertEqual(cloud.aws_user('Linux/UNIX'), 'ec2-user')
 
     def test_working_chats_skips_helpers_files(self):
         helper = awake.Awake(run=lambda cmd: '', root=self.root)

@@ -6,11 +6,23 @@ Off until `switchboard cloud on`. When it is on and the lid shuts on battery pow
 on Anthropic's own cloud machines (Claude Code on the web), so nothing has to be set up. `switchboard cloud on
 --environment ccpool_...` runs it on a self-hosted environment of your own instead.
 
+A machine of your own over SSH, a Mac in the cloud or a Linux box: `switchboard cloud on --ssh HOST`. Nothing goes
+through GitHub: the folder is copied straight there as it is (tar over ssh), the chat's own file is put in that
+machine's Claude Code folder, and `claude --resume ID` starts there in tmux, so the same chat goes on, not a note of
+it. A Mac there gets the folder whole; Linux gets it without what is built for one system (node_modules, .venv,
+__pycache__ and the like: SYSTEM_BUILT), to be installed there again. It goes to the same path when that machine lets
+it be made (paths the chat names keep working), else to a folder of that name in its home. Files that usually hold a
+secret stay behind unless `--with-secrets` (SECRET_NAMES). What runs on this Mac (a server, a database) does not
+move. That machine needs Claude Code signed in, and tmux; `ssh -t HOST tmux attach -t sb-<chat>` opens the chat there.
+
 Any other sandbox: `switchboard cloud on --run "COMMAND"`. After the copy is pushed, Switchboard runs your command (no
 shell; split as a shell would split it) in the chat's folder instead of `claude --cloud`, for up to START_WAIT
 seconds, with SWITCHBOARD_CLOUD_REPO (origin's address), SWITCHBOARD_CLOUD_BRANCH (the copy's branch, empty when none
 was pushed), SWITCHBOARD_CLOUD_NOTE (the note's path in that branch) and SWITCHBOARD_CLOUD_PROMPT (the words a cloud
-session would start with) in its environment. The first https link it prints is the link you are given. Starting a
+session would start with) in its environment, and, for a machine of your own that should be an exact copy,
+SWITCHBOARD_CLOUD_FOLDER (the folder on this Mac), SWITCHBOARD_CLOUD_CHAT (the chat's own file) and
+SWITCHBOARD_CLOUD_CHAT_ID: copied into that machine's Claude Code folder, `claude --resume ID` goes on with the chat
+itself. Your command decides what it copies; the chat's file holds every tool's output as it was. The first https link it prints is the link you are given. Starting a
 sandbox at E2B, Modal, Daytona, Codespaces or a machine of your own is that command's work, not Switchboard's.
 
 What goes: a copy of what you were working on. The folder's files as they are now, committed or not (untracked files
@@ -38,7 +50,7 @@ import time
 
 from . import core
 
-KEY = 'cloud'                   # settings.json: {"on": bool, "environment": "ccpool_...", "run": "COMMAND"}
+KEY = 'cloud'           # settings.json: {"on", "environment": "ccpool_...", "run": "COMMAND", "ssh": HOST, "secrets"}
 ENVIRONMENT_RE = re.compile(r'^ccpool_[A-Za-z0-9_-]{1,128}$')
 TAIL = 256 * 1024               # how much of a transcript's end to read for its folder, branch and last request
 PROMPT_MAX = 2000               # characters of the last request that go into the description
@@ -47,29 +59,42 @@ SENT_LOCK = threading.Lock()
 BRANCH = 'switchboard/cloud-%s'
 NOTE_NAME = 'HANDOFF.md'
 PUSH_TIMEOUT = 60.0
+HOST_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,254}$')     # user@host or an ~/.ssh/config name; never an option
+SSH_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15')     # never a password prompt nobody can answer
+SSH_TIMEOUT = 600.0
+MOVES_FILE = 'cloud-moves.json'     # the last MOVES_KEPT moves, newest last: when, the folder's name, where, the link
+MOVES_KEPT = 20
+SECRET_NAMES = ('.env', '.env.*', '*.pem', '*.key', '*.p12', 'id_rsa*', 'id_ed25519*', 'id_ecdsa*', '.netrc', '.npmrc',
+                '.pypirc', 'credentials*')
+SYSTEM_BUILT = ('node_modules', '.venv', 'venv', '__pycache__', '*.pyc', '.next', '.turbo', '*.so', '*.dylib')
 
 
 def setting():
-    """{'on': bool, 'environment': str or None, 'run': str or None}."""
+    """{'on': bool, 'environment', 'run', 'ssh': str or None, 'secrets': bool}."""
     s = core.settings().get(KEY)
     s = s if isinstance(s, dict) else {}
-    env, run = s.get('environment'), s.get('run')
+    env, run, ssh = s.get('environment'), s.get('run'), s.get('ssh')
     return {'on': s.get('on') is True,
             'environment': env if isinstance(env, str) and ENVIRONMENT_RE.match(env) else None,
-            'run': run if isinstance(run, str) and run.strip() else None}
+            'run': run if isinstance(run, str) and run.strip() else None,
+            'ssh': ssh if isinstance(ssh, str) and HOST_RE.match(ssh) else None,
+            'secrets': s.get('secrets') is True}
 
 
-def turn(on, environment=None, run=None):
-    """Turn it on (on Anthropic's cloud, a self-hosted environment of yours, or your own command) or off. Returns
-    setting()."""
+def turn(on, environment=None, run=None, ssh=None, secrets=False):
+    """Turn it on (on Anthropic's cloud, a self-hosted environment of yours, a machine over SSH, or your own command)
+    or off. Returns setting()."""
     if environment is not None and not ENVIRONMENT_RE.match(environment):
         raise core.SwitchError('An environment id looks like ccpool_... (claude --help, --environment).')
     if run is not None and not _split(run):
         raise core.SwitchError('Give the command that starts your sandbox, in quotes: switchboard cloud on --run "..."')
+    if ssh is not None and not HOST_RE.match(ssh):
+        raise core.SwitchError('Give the machine as user@host, or a name from ~/.ssh/config.')
     if not on:
         core.set_setting(KEY, {'on': False})
     else:
-        core.set_setting(KEY, dict({'on': True}, **{k: v for k, v in (('environment', environment), ('run', run)) if v}))
+        chosen = (('environment', environment), ('run', run), ('ssh', ssh), ('secrets', bool(ssh and secrets)))
+        core.set_setting(KEY, dict({'on': True}, **{k: v for k, v in chosen if v}))
     return setting()
 
 
@@ -156,46 +181,134 @@ def tick(status, chats, claude=None, start=None, snap=None):
         return []
     started = []
     for path in chats:
-        link = carry(path, s['environment'], claude=claude, start=start, snap=snap, run=s['run'])
+        link = carry(path, s['environment'], claude=claude, start=start, snap=snap, run=s['run'], ssh=s['ssh'],
+                     secrets=s['secrets'])
         if link:
             started.append(link)
     return started
 
 
-def carry(path, environment=None, claude=None, start=None, snap=None, run=None):
+def carry(path, environment=None, claude=None, start=None, snap=None, run=None, ssh=None, secrets=False):
     """Push a copy of the chat's folder (snapshot()) and start a session on it, once per chat: your own command
     (run, start_own()) or `claude --cloud` (start_cloud()). Returns the session's link (or, from your own command that
     prints none, 'started'), or None when none was started."""
     facts = chat_facts(path)
     if not facts or not _folder_ok(facts['cwd']):
         return None
-    claude = None if run else (claude or _claude())
-    if not run and not claude:
+    claude = None if run or ssh else (claude or _claude())
+    if not (run or ssh or claude):
         return None
     with SENT_LOCK:                         # two ticks a few seconds apart must not both carry it
         if facts['session'] in SENT:
             return None
         SENT.add(facts['session'])          # before the start: a failed start is not tried again while the Mac sleeps
+    if ssh:                                 # straight there, the chat itself: no copy through GitHub
+        link = (start or start_ssh)(ssh, facts, path, secrets)
+        if not link:
+            core.log('cloud session over ssh not started')
+        else:
+            remember(facts, link, ssh)
+        return link
     try:
         copy = (snap or snapshot)(facts, path)
     except Exception as e:  # noqa: BLE001 - the words alone still go
         core.log('cloud copy not made (%s)' % type(e).__name__)
         copy = None
     if run:
-        link = (start or start_own)(_split(run), facts['cwd'], own_env(facts, copy))
+        link = (start or start_own)(_split(run), facts['cwd'], own_env(facts, copy, path))
     else:
         link = (start or start_cloud)(command(facts, environment, claude, copy), facts['cwd'])
     if not link:
         core.log('cloud session not started')
+    else:
+        remember(facts, link, 'ssh %s' % ssh if ssh else 'your command' if run else
+                 'your environment %s' % environment if environment else "Claude's cloud")
     return link
 
 
-def own_env(facts, copy):
+def remember(facts, link, where, clock=time.time):
+    """Keep the move for `switchboard cloud` to list: the folder's name only, never a word of the chat."""
+    try:
+        kept = moves()
+        kept.append({'at': clock(), 'folder': os.path.basename(facts['cwd']), 'where': where, 'link': link})
+        core.write_json(core.data_path(MOVES_FILE), {'moves': kept[-MOVES_KEPT:]})
+    except Exception as e:  # noqa: BLE001 - the move happened; only the list misses it
+        core.log('cloud move not listed (%s)' % type(e).__name__)
+
+
+def moves():
+    """The kept moves, oldest first."""
+    kept = core.read_json(core.data_path(MOVES_FILE)).get('moves')     # read_json: always a dict
+    return [m for m in kept if isinstance(m, dict)] if isinstance(kept, list) else []
+
+
+def own_env(facts, copy, path=None):
     """What your own command is told (see the top of this file)."""
     origin = _git(facts['cwd'], 'remote', 'get-url', 'origin')
     return dict(os.environ, SWITCHBOARD_CLOUD_REPO=origin.decode().strip() if origin else '',
                 SWITCHBOARD_CLOUD_BRANCH=copy or '', SWITCHBOARD_CLOUD_NOTE=NOTE_NAME if copy else '',
-                SWITCHBOARD_CLOUD_PROMPT=description(facts, copy))
+                SWITCHBOARD_CLOUD_PROMPT=description(facts, copy), SWITCHBOARD_CLOUD_FOLDER=facts['cwd'],
+                SWITCHBOARD_CLOUD_CHAT=path or '', SWITCHBOARD_CLOUD_CHAT_ID=facts['session'])
+
+
+def on_host(host, script, data=None, ssh='ssh', timeout=SSH_TIMEOUT):
+    """One shell line run on `host` over ssh (never a password prompt): its output, or None when it failed."""
+    try:
+        r = subprocess.run([ssh] + list(SSH_OPTIONS) + [host, script], input=data, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.decode('utf-8', 'replace').strip() if r.returncode == 0 else None
+
+
+def start_ssh(host, facts, path, secrets=False, ssh='ssh', tar='/usr/bin/tar'):
+    """Copy the folder and the chat to `host` and resume the chat there in tmux (see the top of this file). Returns
+    the line that opens it, or None."""
+    import shlex
+    q = shlex.quote
+    src, chat_id = os.path.realpath(facts['cwd']), facts['session']
+
+    def remote(script, data=None):
+        return on_host(host, script, data, ssh=ssh)
+
+    system = remote('uname -s')
+    if not system:
+        return None
+    # The same path when it can be made there, so paths the chat names keep working; else ~/<its name>. pwd -P: the
+    # path Claude Code files the chat under is the real one (/tmp is /private/tmp on a Mac).
+    # No subshell: the cd must hold for the pwd. Never that machine's home itself, nor /.
+    base = q(os.path.basename(src))
+    dest = remote('if mkdir -p %s 2>/dev/null && test -w %s; then cd %s; else mkdir -p "$HOME"/%s && cd "$HOME"/%s; '
+                  'fi && here=$(pwd -P) && [ "$here" != / ] && [ "$here" != "$(cd "$HOME" && pwd -P)" ] && echo "$here"'
+                  % (q(src), q(src), q(src), base, base))
+    if not dest or not dest.startswith('/'):
+        return None
+    leave = list(() if secrets else SECRET_NAMES) + list(() if system == 'Darwin' else SYSTEM_BUILT)
+    argv = [tar, '-c', '--no-xattrs', '-f', '-'] + [w for p in leave for w in ('--exclude', p)] + ['.']
+    try:
+        packed = subprocess.Popen(argv, cwd=src, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env=dict(os.environ, COPYFILE_DISABLE='1'))
+        r = subprocess.run([ssh] + list(SSH_OPTIONS) + [host, 'cd %s && tar -x -f - 2>/dev/null' % q(dest)],
+                           stdin=packed.stdout, capture_output=True, timeout=SSH_TIMEOUT)
+        packed.stdout.close()
+        if packed.wait(timeout=SSH_TIMEOUT) != 0 or r.returncode != 0:
+            return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    # Claude Code files a chat under its folder's path with every other character made '-' (2.1.332, ~/.claude/projects).
+    slug = re.sub(r'[^A-Za-z0-9]', '-', dest)
+    with open(path, 'rb') as f:
+        chat = f.read()
+    folder = '"${CLAUDE_CONFIG_DIR:-"$HOME"/.claude}"/projects/%s' % q(slug)     # that machine's home, not this one
+    if remote('mkdir -p %s && cat > %s/%s' % (folder, folder, q(chat_id + '.jsonl')), data=chat) is None:
+        return None
+    name = 'sb-' + re.sub(r'[^A-Za-z0-9]', '', chat_id)[:8]
+    words = ('The Mac this chat was on went to sleep, and this is a copy of it on another machine. Carry on where we '
+             'stopped.')
+    start = ('command -v tmux >/dev/null && cd %s && PATH="$HOME/.local/bin:$PATH" tmux new-session -d -s %s %s'
+             % (q(dest), q(name), q('claude --resume %s %s' % (q(chat_id), q(words)))))
+    if remote(start) is None:
+        return None
+    return 'ssh -t %s tmux attach -t %s' % (host, name)
 
 
 LINK_RE = re.compile(r'https://[^\s\'"<>]+')
@@ -361,3 +474,113 @@ def _note_blob(top, facts, path):
 def _claude():
     from . import connect
     return connect.claude_bin()
+
+
+# ---------- setting it up: `switchboard cloud setup` ----------
+
+PLACES = ("Claude's cloud: nothing to set up",
+          'A machine of yours: an AWS instance (picked from your account), a Mac in the cloud, any Linux box',
+          'Another sandbox (E2B, Modal, Daytona...): your own command starts it')
+# What `aws` prints for each running instance, one per line, tab between: id, public name, system, Name tag.
+AWS_LIST = ['aws', 'ec2', 'describe-instances', '--filters', 'Name=instance-state-name,Values=running', '--query',
+            "Reservations[].Instances[].[InstanceId,PublicDnsName,PlatformDetails,Tags[?Key=='Name']|[0].Value]",
+            '--output', 'text']
+AWS_USERS = (('mac', 'ec2-user'), ('ubuntu', 'ubuntu'), ('debian', 'admin'), ('', 'ec2-user'))   # AWS's own defaults
+
+
+def aws_instances(run=subprocess.run):
+    """[(label, public name, system)] of the running instances in the AWS CLI's own account and region, or None when
+    there is no AWS CLI, no sign-in, or it failed. Only lists: nothing is made or started."""
+    try:
+        r = run(AWS_LIST, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    out = []
+    for line in r.stdout.decode('utf-8', 'replace').splitlines():
+        parts = (line.split('\t') + ['', '', '', ''])[:4]
+        iid, dns, system, name = (p.strip() for p in parts)
+        if dns and dns != 'None':
+            out.append(('%s (%s)' % (name, iid) if name and name != 'None' else iid, dns, system))
+    return out
+
+
+def aws_user(system, name=''):
+    """The user AWS's own images sign in as: ec2-user (Amazon Linux, Mac), ubuntu, admin (Debian)."""
+    words = ('%s %s' % (system, name)).lower()
+    return next(u for k, u in AWS_USERS if k in words)
+
+
+def check_host(host, on=on_host):
+    """[(what, ok, what to do)] for a machine to carry chats to: it answers, Claude Code, tmux."""
+    system = on(host, 'uname -s', timeout=30)
+    if not system:
+        return [('ssh %s' % host, False, 'It did not answer. Check you can run: ssh %s' % host)]
+    found = on(host, 'PATH="$HOME/.local/bin:$PATH"; for p in claude tmux; do command -v $p >/dev/null && echo $p; '
+               'done', timeout=30) or ''
+    have = found.split()
+    return [('ssh %s (%s)' % (host, system), True, ''),
+            ('Claude Code there', 'claude' in have, 'Install it there and sign in: curl -fsSL https://claude.ai/install.sh'
+             ' | bash, then claude'),
+            ('tmux there', 'tmux' in have, 'Install it there: %s' % ('brew install tmux' if system == 'Darwin' else
+                                                                    'sudo apt install tmux, or sudo dnf install tmux'))]
+
+
+def setup(ask=input, say=print, run=subprocess.run, on=on_host):
+    """Ask where chats go, check it, and turn it on. Returns setting(), or None when nothing was chosen."""
+    say('Where should your work go when the lid shuts?')
+    for i, words in enumerate(PLACES, 1):
+        say('  %d  %s' % (i, words))
+    pick = ask('Choose 1, 2 or 3: ').strip()
+    if pick == '1':
+        if not _claude():
+            say('Claude Code is not on this Mac. Install it first.')
+            return None
+        s = turn(True)
+    elif pick == '2':
+        host = _pick_host(ask, say, run)
+        if not host:
+            return None
+        rows = check_host(host, on)
+        for what, ok, fix in rows:
+            say('  %s %s%s' % ('ok ' if ok else 'no ', what, '' if ok else ': ' + fix))
+        if not all(ok for _, ok, _ in rows):
+            say('Nothing was turned on. Fix the above, then run: switchboard cloud setup')
+            return None
+        secrets = ask('Copy files that hold secrets (.env, keys) to that machine too? [y/N] ').strip().lower() == 'y'
+        s = turn(True, ssh=host, secrets=secrets)
+    elif pick == '3':
+        say('Your command runs in the chat\'s folder with SWITCHBOARD_CLOUD_REPO, SWITCHBOARD_CLOUD_BRANCH, '
+            'SWITCHBOARD_CLOUD_PROMPT, SWITCHBOARD_CLOUD_FOLDER and SWITCHBOARD_CLOUD_CHAT set; the first https link '
+            'it prints is your link.')
+        command_line = ask('The command: ').strip()
+        if not command_line:
+            return None
+        s = turn(True, run=command_line)
+    else:
+        say('Nothing was changed.')
+        return None
+    say('On. Try it now in a project folder: switchboard cloud now')
+    return s
+
+
+def _pick_host(ask, say, run):
+    found = aws_instances(run)
+    if found:
+        say('Running in your AWS account:')
+        for i, (label, dns, system) in enumerate(found, 1):
+            say('  %d  %s  %s' % (i, label, system))
+        pick = ask('Choose one, or press Enter to type an address: ').strip()
+        if pick.isdigit() and 1 <= int(pick) <= len(found):
+            label, dns, system = found[int(pick) - 1]
+            user = ask('Sign in as [%s]: ' % aws_user(system, label)).strip() or aws_user(system, label)
+            host = '%s@%s' % (user, dns)
+            return host if HOST_RE.match(host) else None
+    elif found is not None:
+        say('No running instances in your AWS account (its default region). Start one, or type an address.')
+    host = ask('The machine, as user@host or a name from ~/.ssh/config: ').strip()
+    if not HOST_RE.match(host):
+        say('That is not a machine name.')
+        return None
+    return host
