@@ -271,7 +271,7 @@ class CloudTest(unittest.TestCase):
         def on(host, script, data=None, timeout=None):
             hosts.append(host)
             return 'Linux' if script == 'uname -s' else 'claude\ntmux'
-        said, ask, say = self._answers('2', '1', '', 'n')
+        said, ask, say = self._answers('3', '1', '', 'n')
         s = cloud.setup(ask=ask, say=say, run=lambda argv, **kw: listed, on=on)
         self.assertEqual(s['ssh'], 'ec2-user@ec2-1-2-3-4.compute.amazonaws.com')
         self.assertFalse(s['secrets'])
@@ -279,7 +279,7 @@ class CloudTest(unittest.TestCase):
         self.assertFalse(any('private-only' in w for w in said))      # no public name: no row
 
     def test_setup_turns_nothing_on_when_the_machine_lacks_claude(self):
-        said, ask, say = self._answers('2', 'me@box.example')
+        said, ask, say = self._answers('3', 'me@box.example')
 
         def on(host, script, data=None, timeout=None):
             return 'Darwin' if script == 'uname -s' else 'tmux'
@@ -289,9 +289,9 @@ class CloudTest(unittest.TestCase):
         self.assertTrue(any('install.sh' in w for w in said))
 
     def test_setup_own_command(self):
-        said, ask, say = self._answers('3', 'cd ~/x && python3 -m thing')
+        said, ask, say = self._answers('4', 'cd ~/x && python3 -m thing')
         self.assertIsNone(cloud.setup(ask=ask, say=say))
-        said, ask, say = self._answers('3', 'sh -c "echo hi"')
+        said, ask, say = self._answers('4', 'sh -c "echo hi"')
         self.assertEqual(cloud.setup(ask=ask, say=say)['run'], 'sh -c "echo hi"')
         with self.assertRaises(core.SwitchError):
             cloud.turn(True, run='no-such-program-here --go')
@@ -347,6 +347,44 @@ class CloudTest(unittest.TestCase):
                                                             'input': {'file_path': '/etc/hosts'}}]}))
         folders = cloud.work_folders(self.chat, cloud.chat_facts(self.chat))
         self.assertEqual(folders, [os.path.realpath(self.work), os.path.realpath(other)])
+
+    def test_e2b_setup_asks_only_for_the_e2b_key(self):
+        asked, ran = [], []
+
+        def run(argv, **kw):
+            ran.append(argv[1:2])
+            return subprocess.CompletedProcess(argv, 0, stdout=b'', stderr=b'')
+        said, ask, say = self._answers('2')
+        s = cloud.setup(ask=ask, say=say, run=run, secret=lambda q: (asked.append(q), 'e2b_test_key')[1],
+                        claude_token=lambda: 'sk-ant-oat01-' + 'x' * 30)
+        self.assertEqual(len(asked), 1)                                   # the one question
+        here = core.data_path(cloud.E2B_DIR)
+        self.assertEqual(s['run'].split()[-1], os.path.join(here, 'start.mjs'))
+        self.assertTrue(os.path.exists(os.path.join(here, 'start.mjs')))
+        keys = os.path.join(here, cloud.E2B_KEYS)
+        self.assertEqual(os.stat(keys).st_mode & 0o777, 0o600)
+        self.assertEqual(cloud._keys(keys), {'E2B_API_KEY': 'e2b_test_key',
+                                             'CLAUDE_CODE_OAUTH_TOKEN': 'sk-ant-oat01-' + 'x' * 30})
+        self.assertIn(['install'], ran)
+        self.assertIn(['build-template.mjs'], ran)
+        said, ask, say = self._answers('2')                              # again: nothing asked, keys kept
+        cloud.setup(ask=ask, say=say, run=run, secret=lambda q: self.fail('asked again'),
+                    claude_token=lambda: self.fail('signed in again'))
+
+    def test_claude_token_is_taken_from_what_setup_token_prints(self):
+        fake = os.path.join(self.tmp, 'setup-token')
+        with open(fake, 'w') as f:
+            f.write('#!/bin/sh\nprintf "Your token:\\n\\033[1msk-ant-oat01-abcdefghij\\nklmnopqrstuvwxyz0123\\033[0m\\n"\n')
+        os.chmod(fake, 0o755)
+        r, w = os.pipe()                    # input that never ends, as a terminal's does
+        out = open(os.devnull, 'w')
+        try:
+            self.assertEqual(cloud.claude_setup_token([fake], stdin=r, stdout=out.fileno()),
+                             'sk-ant-oat01-abcdefghijklmnopqrstuvwxyz0123')
+        finally:
+            os.close(r)
+            os.close(w)
+            out.close()
 
     def test_working_chats_skips_helpers_files(self):
         helper = awake.Awake(run=lambda cmd: '', root=self.root)

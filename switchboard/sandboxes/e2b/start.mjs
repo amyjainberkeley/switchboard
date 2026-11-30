@@ -1,10 +1,12 @@
-// Carries a Claude Code chat to an E2B sandbox for Switchboard: switchboard cloud on --run "node /path/to/e2b-start.mjs"
-// Keys come from ~/.config/switchboard-e2b.env (chmod 600), never from the command line:
+// Carries a Claude Code chat to an E2B sandbox for Switchboard. `switchboard cloud setup` (choose E2B) puts this folder
+// in Switchboard's own and turns it on; it asks only for the E2B key.
+// Keys come from SWITCHBOARD_E2B_KEYS (setup's file, readable by you only), never from the command line:
 //   E2B_API_KEY=...              e2b.dev, Dashboard, API keys
-//   CLAUDE_CODE_OAUTH_TOKEN=...  from `claude setup-token`: Claude Code in the sandbox runs on your plan
-//   GITHUB_TOKEN=...             optional: the sandbox clones, fetches and pushes as you (a fine-grained token for the
-//                                repositories you want is safest; `from-gh` uses the token `gh auth token` prints)
-//   E2B_TEMPLATE=base            optional (build-template.mjs makes one with Claude Code in it); HOURS=1 optional
+//   CLAUDE_CODE_OAUTH_TOKEN=...  setup gets it from `claude setup-token`: Claude Code in the sandbox runs on your plan
+//   GITHUB_TOKEN=...             optional; with none, the sandbox uses the GitHub sign-in `gh` has on this Mac (the
+//                                same access Claude Code has here); GITHUB_TOKEN=none gives it no GitHub at all
+//   E2B_TEMPLATE=...             optional; with none, switchboard-claude (E2B's base with Claude Code in it), built on
+//                                first use; HOURS=1 optional
 //
 // A 1:1 copy of every folder the chat worked in (SWITCHBOARD_CLOUD_FOLDERS), at the same path as on the Mac, so every
 // path in the chat holds and the chat is filed where Claude Code looks for it. For a git repository: the sandbox
@@ -14,23 +16,28 @@
 // folder that is no repository comes as it is, without secrets and what is built for macOS.
 // Fast by doing at once what does not wait on each other: every folder, the sandbox's start and the chat upload.
 import { Sandbox } from 'e2b'
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const started = Date.now()
 const run = promisify(execFile)
 const BIG = { maxBuffer: 8 * 2 ** 30, encoding: 'buffer' }
-const conf = Object.fromEntries(readFileSync(join(homedir(), '.config', 'switchboard-e2b.env'), 'utf8').split('\n')
+import { TEMPLATE, buildTemplate } from './build-template.mjs'
+const HERE = dirname(fileURLToPath(import.meta.url))
+const KEYS = process.env.SWITCHBOARD_E2B_KEYS || [join(HERE, 'keys.env'), join(homedir(), '.config', 'switchboard-e2b.env')].find(existsSync)
+const conf = Object.fromEntries(readFileSync(KEYS, 'utf8').split('\n')
   .map(l => l.trim()).filter(l => l && !l.startsWith('#') && l.includes('='))
   .map(l => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim().replace(/^["']|["']$/g, '')]))
-for (const k of ['E2B_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']) if (!conf[k]) { console.error(`error: ${k} is missing from ~/.config/switchboard-e2b.env`); process.exit(2) }
+for (const k of ['E2B_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']) if (!conf[k]) { console.error(`error: ${k} is missing: run switchboard cloud setup`); process.exit(2) }
 const chat = process.env.SWITCHBOARD_CLOUD_CHAT, id = process.env.SWITCHBOARD_CLOUD_CHAT_ID
 const folders = (process.env.SWITCHBOARD_CLOUD_FOLDERS || process.env.SWITCHBOARD_CLOUD_FOLDER || '').split('\n').filter(Boolean)
 if (!folders.length || !chat || !id) { console.error('error: run by Switchboard: switchboard cloud now'); process.exit(2) }
-const github = conf.GITHUB_TOKEN === 'from-gh' ? (await run('gh', ['auth', 'token']).then(r => r.stdout.trim(), () => '')) : (conf.GITHUB_TOKEN || '')
+const github = conf.GITHUB_TOKEN === 'none' ? '' : conf.GITHUB_TOKEN && conf.GITHUB_TOKEN !== 'from-gh' ? conf.GITHUB_TOKEN
+  : await run('gh', ['auth', 'token']).then(r => r.stdout.trim(), () => '')
 
 const SECRET = [/^\.env(\..*)?$/, /\.(pem|key|p12)$/, /^id_(rsa|ed25519|ecdsa)/, /^\.(netrc|npmrc|pypirc)$/, /^credentials/]
 const secret = p => SECRET.some(r => r.test(basename(p)))
@@ -74,9 +81,18 @@ async function read(top, n) {
 }
 
 const hours = Number(conf.HOURS || 1)
+const template = conf.E2B_TEMPLATE || TEMPLATE
+async function create() {
+  const make = () => Sandbox.create(template, { apiKey: conf.E2B_API_KEY, timeoutMs: hours * 3600_000,
+    envs: { CLAUDE_CODE_OAUTH_TOKEN: conf.CLAUDE_CODE_OAUTH_TOKEN, ...(github ? { GH_TOKEN: github } : {}) } })
+  try { return await make() } catch (e) {
+    if (template !== TEMPLATE || !/not found|404/i.test(String(e && e.message))) throw e
+    await buildTemplate(conf.E2B_API_KEY)            // first use: about 30 seconds, once
+    return make()
+  }
+}
 const [sbx, reads, chatData, name, email] = await Promise.all([
-  Sandbox.create(conf.E2B_TEMPLATE || 'base', { apiKey: conf.E2B_API_KEY, timeoutMs: hours * 3600_000,
-    envs: { CLAUDE_CODE_OAUTH_TOKEN: conf.CLAUDE_CODE_OAUTH_TOKEN, ...(github ? { GH_TOKEN: github } : {}) } }),
+  create(),
   Promise.all(folders.map(read)), Promise.resolve(readFileSync(chat)),
   git(folders[0], 'config', 'user.name'), git(folders[0], 'config', 'user.email')])
 const sh = (c, t = 600_000) => sbx.commands.run(c, { timeoutMs: t })

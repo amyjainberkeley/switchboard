@@ -601,8 +601,13 @@ def _claude():
 # ---------- setting it up: `switchboard cloud setup` ----------
 
 PLACES = ("Claude's cloud: nothing to set up",
+          'E2B: a 1:1 copy of your work in a sandbox; it asks only for your E2B key',
           'A machine of yours: an AWS instance (picked from your account), a Mac in the cloud, any Linux box',
-          'Another sandbox (E2B, Modal, Daytona...): your own command starts it')
+          'Another sandbox (Modal, Daytona...): your own command starts it')
+E2B_DIR = 'e2b'                 # in Switchboard's folder: the E2B runner (sandboxes/e2b), its npm packages, keys.env
+E2B_KEYS = 'keys.env'           # E2B_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, readable by you only
+OLD_E2B_KEYS = os.path.join('~', '.config', 'switchboard-e2b.env')     # where keys were kept before setup made them
+CLAUDE_TOKEN_RE = re.compile(r'sk-ant-oat01-[A-Za-z0-9_-]{20,}')
 # What `aws` prints for each running instance, one per line, tab between: id, public name, system, Name tag.
 AWS_LIST = ['aws', 'ec2', 'describe-instances', '--filters', 'Name=instance-state-name,Values=running', '--query',
             "Reservations[].Instances[].[InstanceId,PublicDnsName,PlatformDetails,Tags[?Key=='Name']|[0].Value]",
@@ -649,18 +654,22 @@ def check_host(host, on=on_host):
                                                                     'sudo apt install tmux, or sudo dnf install tmux'))]
 
 
-def setup(ask=input, say=print, run=subprocess.run, on=on_host):
+def setup(ask=input, say=print, run=subprocess.run, on=on_host, secret=None, claude_token=None):
     """Ask where chats go, check it, and turn it on. Returns setting(), or None when nothing was chosen."""
     say('Where should your work go when the lid shuts?')
     for i, words in enumerate(PLACES, 1):
         say('  %d  %s' % (i, words))
-    pick = ask('Choose 1, 2 or 3: ').strip()
+    pick = ask('Choose 1, 2, 3 or 4: ').strip()
     if pick == '1':
         if not _claude():
             say('Claude Code is not on this Mac. Install it first.')
             return None
         s = turn(True)
     elif pick == '2':
+        s = setup_e2b(say, run, secret, claude_token)
+        if not s:
+            return None
+    elif pick == '3':
         host = _pick_host(ask, say, run)
         if not host:
             return None
@@ -672,10 +681,10 @@ def setup(ask=input, say=print, run=subprocess.run, on=on_host):
             return None
         secrets = ask('Copy files that hold secrets (.env, keys) to that machine too? [y/N] ').strip().lower() == 'y'
         s = turn(True, ssh=host, secrets=secrets)
-    elif pick == '3':
-        say('Your command runs in the chat\'s folder with SWITCHBOARD_CLOUD_FOLDER, SWITCHBOARD_CLOUD_CHAT, '
+    elif pick == '4':
+        say('Your command runs in the chat\'s folder with SWITCHBOARD_CLOUD_FOLDERS, SWITCHBOARD_CLOUD_CHAT, '
             'SWITCHBOARD_CLOUD_CHAT_ID, SWITCHBOARD_CLOUD_REPO and SWITCHBOARD_CLOUD_PROMPT set; the first https link '
-            'it prints, or its last line, is how you open it. For E2B: docs/examples/e2b-start.mjs.')
+            'it prints, or its last line, is how you open it.')
         command_line = ask('The command: ').strip()
         if not runnable(command_line):
             say('That is not a command this Mac can run on its own (one program and its words, no && or |). '
@@ -687,6 +696,128 @@ def setup(ask=input, say=print, run=subprocess.run, on=on_host):
         return None
     say('On. Try it now in a project folder: switchboard cloud now')
     return s
+
+
+def _keys(path):
+    """{name: value} from a keys file, {} when there is none."""
+    try:
+        with open(path) as f:
+            text = f.read()
+    except OSError:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        name, eq, value = line.strip().partition('=')
+        if eq and name and not name.startswith('#'):
+            out[name.strip()] = value.strip().strip('"\'')
+    return out
+
+
+def setup_e2b(say, run=subprocess.run, secret=None, claude_token=None):
+    """Everything E2B needs, asking only for the E2B key: the runner put in Switchboard's folder with its packages,
+    the Claude Code token got from `claude setup-token` (you approve in the browser it opens), GitHub through your
+    `gh` sign-in, the sandbox image built once. Returns setting(), or None (with the reason said)."""
+    import getpass
+    import shutil
+    node, npm = shutil.which('node'), shutil.which('npm')
+    if not (node and npm):
+        say('E2B needs Node.js on this Mac: brew install node. Then run: switchboard cloud setup')
+        return None
+    here = core.data_path(E2B_DIR)
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandboxes', 'e2b')
+    os.makedirs(here, mode=0o700, exist_ok=True)
+    for name in os.listdir(source):
+        shutil.copyfile(os.path.join(source, name), os.path.join(here, name))
+    keys_path = os.path.join(here, E2B_KEYS)
+    keys = dict(_keys(os.path.expanduser(OLD_E2B_KEYS)), **_keys(keys_path))
+    if not keys.get('E2B_API_KEY'):
+        key = (secret or getpass.getpass)('Your E2B API key (e2b.dev, Dashboard, API keys; it is not shown): ').strip()
+        if not key:
+            say('Nothing was changed.')
+            return None
+        keys['E2B_API_KEY'] = key
+    if not keys.get('CLAUDE_CODE_OAUTH_TOKEN'):
+        say('Claude Code in the sandbox runs on your plan. A browser opens: approve there.')
+        token = (claude_token or claude_setup_token)()
+        if not token:
+            say('No Claude Code token came back. Nothing was turned on; run switchboard cloud setup again.')
+            return None
+        keys['CLAUDE_CODE_OAUTH_TOKEN'] = token
+    core.write_text(keys_path, ''.join('%s=%s\n' % kv for kv in sorted(keys.items())), mode=0o600)
+    say('Getting the E2B runner ready...')
+    try:
+        r = run([npm, 'install', '--silent', '--no-audit', '--no-fund'], cwd=here, capture_output=True, timeout=600)
+        ok = r.returncode == 0
+        if ok:
+            say('Building your sandbox image (once, about 30 seconds)...')
+            r = run([node, 'build-template.mjs'], cwd=here, capture_output=True, timeout=900)
+            ok = r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if not ok:
+        said = (getattr(r, 'stderr', b'') or b'').decode('utf-8', 'replace').strip().splitlines()
+        say('E2B setup stopped%s. Check the key, then run: switchboard cloud setup' % (': ' + said[-1][:200] if said else ''))
+        return None
+    gh = shutil.which('gh')
+    signed = bool(gh) and run([gh, 'auth', 'status'], capture_output=True, timeout=30).returncode == 0
+    say('GitHub in the sandbox: %s.' % ('your gh sign-in, as on this Mac' if signed else
+                                        'none (sign in with gh auth login to give it GitHub)'))
+    return turn(True, run='%s %s' % (node, os.path.join(here, 'start.mjs')))
+
+
+def claude_setup_token(argv=None, stdin=0, stdout=1):
+    """Run `claude setup-token` in this terminal, as you would, and take the token it prints (sk-ant-oat01-...) so
+    you never copy it. None when none came. Not pty.spawn: on Python 3.9 it waits for this terminal's input to end
+    after the program has, which a terminal never does."""
+    import pty
+    import select
+    import termios
+    import tty
+    argv = argv or [_claude() or 'claude', 'setup-token']
+    try:
+        pid, fd = pty.fork()
+    except OSError:
+        return None
+    if pid == 0:
+        try:
+            os.execvp(argv[0], argv)
+        finally:
+            os._exit(127)
+    old, seen, reading = None, [], True
+    try:
+        if os.isatty(stdin):
+            old = termios.tcgetattr(stdin)
+            tty.setraw(stdin)
+    except (termios.error, OSError):
+        old = None
+    try:
+        while True:
+            ready, _, _ = select.select([fd] + ([stdin] if reading else []), [], [])
+            if fd in ready:
+                try:
+                    data = os.read(fd, 4096)
+                except OSError:             # the program ended: its side of the terminal is gone
+                    break
+                if not data:
+                    break
+                seen.append(data)
+                os.write(stdout, data)
+            if reading and stdin in ready:
+                data = os.read(stdin, 1024)
+                if data:
+                    os.write(fd, data)
+                else:
+                    reading = False
+    finally:
+        if old is not None:
+            termios.tcsetattr(stdin, termios.TCSAFLUSH, old)
+        os.close(fd)
+        try:
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+    m = CLAUDE_TOKEN_RE.search(re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\s', '', b''.join(seen).decode('utf-8', 'replace')))
+    return m.group(0) if m else None
 
 
 def _pick_host(ask, say, run):
