@@ -197,7 +197,25 @@ def work_folders(path, facts, tail=WORK_TAIL):
         top = _top(folder, home)
         if top:
             tops[top] = tops.get(top, 0) + n
-    return [t for t, _ in sorted(tops.items(), key=lambda x: -x[1])]
+    order = [t for t, _ in sorted(tops.items(), key=lambda x: -x[1])]
+    # A plain folder copies as files, so a repository or worktree inside it (a worktree in a scratch folder) is a
+    # work folder of its own: copied as a plain file, its .git would name a place on the Mac.
+    for top in list(order):
+        if not os.path.isdir(os.path.join(top, '.git')) and not os.path.isfile(os.path.join(top, '.git')):
+            order += [t for t in _repos_in(top) if t not in order]
+    return order
+
+
+def _repos_in(folder, depth=3):
+    found = []
+    for root, dirs, files in os.walk(folder):
+        if '.git' in dirs or '.git' in files:
+            if root != folder:
+                found.append(os.path.realpath(root))
+                dirs[:] = []
+                continue
+        dirs[:] = [d for d in dirs if d not in ('node_modules', '.git')] if root[len(folder):].count(os.sep) < depth else []
+    return found
 
 
 def _top(folder, home):

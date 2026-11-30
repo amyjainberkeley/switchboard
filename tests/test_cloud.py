@@ -348,6 +348,22 @@ class CloudTest(unittest.TestCase):
         folders = cloud.work_folders(self.chat, cloud.chat_facts(self.chat))
         self.assertEqual(folders, [os.path.realpath(self.work), os.path.realpath(other)])
 
+    def test_a_worktree_inside_a_plain_folder_is_a_work_folder_of_its_own(self):
+        scratch = os.path.join(self.tmp, 'scratch')
+        tree = os.path.join(scratch, 'approot')
+        os.makedirs(os.path.join(scratch, 'node_modules', 'pkg'))
+        git(os.path.join(scratch, 'node_modules', 'pkg'), 'init', '-q')      # not looked into
+        main = os.path.join(self.tmp, 'main')
+        os.makedirs(main)
+        git(main, 'init', '-q')
+        git(main, 'commit', '-q', '--allow-empty', '-m', 'one')
+        git(main, 'worktree', 'add', '-q', tree)                            # .git here is a file
+        with open(self.chat, 'a') as f:
+            f.write(line('assistant', message={'content': [{'type': 'tool_use', 'name': 'Write',
+                                                            'input': {'file_path': scratch + '/notes.md'}}]}))
+        folders = cloud.work_folders(self.chat, cloud.chat_facts(self.chat))
+        self.assertEqual(folders, [os.path.realpath(p) for p in (self.work, scratch, tree)])
+
     def test_e2b_setup_asks_only_for_the_e2b_key(self):
         asked, ran = [], []
 

@@ -64,13 +64,17 @@ function githubUrl(origin) {
 // What one folder needs, read on the Mac: for a repository its commit, branch, origin, unpushed commits and changes.
 async function read(top, n) {
   const head = await git(top, 'rev-parse', 'HEAD')
+  // A plain folder leaves out the work folders inside it (a worktree in a scratch folder): each is copied as itself,
+  // and the plain copy would bring its .git pointer, which names a place on the Mac, over the real clone.
+  const inside = folders.filter(f => f.startsWith(top + '/')).map(f => '.' + f.slice(top.length))
   if (!head) return { top, plain: (await run('/usr/bin/tar', ['-c', '-z', '--no-xattrs', '-f', '-',
-    ...LEAVE.flatMap(p => ['--exclude', p]), '.'], { cwd: top, env: tarEnv, ...BIG })).stdout }
+    ...[...LEAVE, ...inside].flatMap(p => ['--exclude', p]), '.'], { cwd: top, env: tarEnv, ...BIG })).stdout }
   const [branch, origin, changed, gone] = await Promise.all([git(top, 'symbolic-ref', '--short', '-q', 'HEAD'),
     git(top, 'remote', 'get-url', 'origin'), git(top, 'ls-files', '-m', '-o', '--exclude-standard', '-z'),
     git(top, 'ls-files', '-d', '-z')])
   const deleted = (gone || '').split('\0').filter(Boolean)
-  const files = (changed || '').split('\0').filter(f => f && !secret(f) && !deleted.includes(f))
+  const files = (changed || '').split('\0').filter(f => f && !secret(f) && !deleted.includes(f) &&
+    !inside.some(i => ('./' + f + '/').startsWith(i + '/')))
   const url = githubUrl(origin)
   // Commits the remote does not have; the whole repository when there is no GitHub origin to clone.
   const bundle = join(scratch, `${n}.bundle`)
