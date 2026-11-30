@@ -60,7 +60,11 @@ STEP_OTHERS = 'Your other accounts'
 STEP_MOVE = 'See it move'
 STEP_ROUTING = 'Routing'
 STEP_LINKS = 'Links that open in the right account'
+STEP_CLOUD = 'When your Mac sleeps'
 STEP_WHERE = 'Where to find it'
+CLOUD_OFFER = ('Switchboard can keep your work going when the lid shuts: a 1:1 copy of each working chat goes on in an '
+               'E2B sandbox. It needs only your E2B key (e2b.dev).')
+CLOUD_LATER = 'Later, or somewhere else (Claude\'s cloud, a machine of yours): switchboard cloud setup'
 
 SIGNED_IN_KEPT = 'Claude Code is signed in as %s. Kept.'
 OTHERS_HOW = "Each signs in through your browser, on Anthropic's own page. Nothing is signed out by this step."
@@ -269,10 +273,12 @@ def run(cli, tty, yes=False, closing=True):
     offer = links_offer() if me and asking else None
     move = me and asking and may_move(cli)
     routing = router_parts() if me else None
+    cloud_offer = bool(me and asking and cloud_offered())
     alone = providers_offered() if asking and not me else []     # Codex here, Claude Code not: offered, no dead end
     # The steps this run shows, planned before the first is printed, so "N of M" never counts one left out.
     steps = [STEP_ACCOUNT] + ([STEP_OTHERS] + ([STEP_MOVE] if move else []) + ([STEP_ROUTING] if routing else []) +
-                              ([STEP_LINKS] if offer else []) + [STEP_WHERE] if me else
+                              ([STEP_LINKS] if offer else []) + ([STEP_CLOUD] if cloud_offer else []) + [STEP_WHERE]
+                              if me else
                               [alone[0][1]] if alone else [])
     out.line(term.paint([(TITLE, term.BOLD)], out.colour()))
 
@@ -297,6 +303,9 @@ def run(cli, tty, yes=False, closing=True):
     if offer:
         step(STEP_LINKS)
         links_step(cli, tty, out, offer)
+    if cloud_offer:
+        step(STEP_CLOUD)
+        cloud_step(tty, out)
     step(STEP_WHERE)
     where(cli, out, end)
     if closing:
@@ -367,6 +376,35 @@ def move_step(cli, tty, out):
         return False
     out.para(MOVED % on)
     return True
+
+
+def cloud_offered():
+    """The cloud step is shown when nothing is set up for it yet and this Mac can run E2B's runner (Node.js)."""
+    import shutil
+    from . import cloud
+    try:
+        return not cloud.setting()['on'] and bool(shutil.which('node') and shutil.which('npm'))
+    except Exception as e:  # noqa: BLE001 - the step is left out when the setting can't be read
+        core.log('reading the cloud setting for the first run: %r' % e)
+        return False
+
+
+def cloud_step(tty, out, setup=None):
+    """When your Mac sleeps: one question, and on a yes E2B's setup, which asks only for the E2B key (hidden). Its
+    failure is said in its own words and the first run goes on. True when it was turned on."""
+    from . import cloud
+    out.para(CLOUD_OFFER)
+    if answer(tty, out, 'Set it up now? [Enter: yes, s: skip]') != 'go':
+        out.para(CLOUD_LATER)
+        return False
+    try:
+        done = (setup or cloud.setup_e2b)(out.para)
+    except Exception as e:  # noqa: BLE001 - this step's failure never stops the first run
+        core.log('cloud in the first run: %r' % e)
+        done = None
+    if not done:
+        out.para(CLOUD_LATER)
+    return bool(done)
 
 
 def router_parts():

@@ -158,14 +158,17 @@ def over(got=None, ok=True, why=None):
 class Setup(Sandbox):
     """A first run on this Mac: Claude Code signed in as A, the page running on its own port, the link app
     installed with Google Chrome as the default browser, and no Codex. The first run sees no router package
-    (no_router): these tests are of its other steps; RoutingSeam (a made-up router) and TheRealRouter (this copy's
-    own) test the routing step."""
+    (no_router) and offers no cloud step (no_cloud): these tests are of its other steps; RoutingSeam (a made-up
+    router) and TheRealRouter (this copy's own) test the routing step, TheCloudStep the cloud one."""
 
     def setUp(self):
         super().setUp()
         self.no_router = mock.patch.object(firstrun, 'router_parts', lambda: None)
         self.no_router.start()
         self.addCleanup(self.no_router.stop)
+        self.no_cloud = mock.patch.object(firstrun, 'cloud_offered', lambda: False)
+        self.no_cloud.start()
+        self.addCleanup(self.no_cloud.stop)
         self.signed_in(A)
         self.page = SigninPage(self)
         self.addCleanup(self.page.stop)
@@ -1478,3 +1481,44 @@ class ConnectLook(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TheCloudStep(unittest.TestCase):
+    """When your Mac sleeps: one question; a yes runs E2B's setup, a no or its failure says where to set it up later."""
+
+    class Tty(object):
+        def __init__(self, *answers):
+            self.answers, self.asked = list(answers), []
+
+        def ask(self, question):
+            self.asked.append(question)
+            return self.answers.pop(0)
+
+    def out(self):
+        said = []
+        out = mock.Mock(indent='  ', para=said.append, clear=lambda: None)
+        return out, said
+
+    def test_yes_runs_the_e2b_setup(self):
+        out, said = self.out()
+        ran = []
+        self.assertTrue(firstrun.cloud_step(self.Tty(''), out, setup=lambda say: ran.append(say) or {'on': True}))
+        self.assertEqual(ran, [out.para])
+        self.assertIn(firstrun.CLOUD_OFFER, said)
+
+    def test_skip_or_a_failure_says_where_to_set_it_up_later(self):
+        for tty, setup in ((self.Tty('s'), None), (self.Tty(''), lambda say: None),
+                           (self.Tty(''), lambda say: 1 / 0)):
+            out, said = self.out()
+            self.assertFalse(firstrun.cloud_step(tty, out, setup=setup))
+            self.assertEqual(said[-1], firstrun.CLOUD_LATER)
+
+    def test_offered_only_when_nothing_is_set_up(self):
+        from switchboard import cloud
+        with mock.patch.object(cloud, 'setting', lambda: {'on': True}):
+            self.assertFalse(firstrun.cloud_offered())
+        with mock.patch.object(cloud, 'setting', lambda: {'on': False}), \
+                mock.patch('shutil.which', lambda name: '/bin/' + name):
+            self.assertTrue(firstrun.cloud_offered())
+        with mock.patch.object(cloud, 'setting', lambda: {'on': False}), mock.patch('shutil.which', lambda name: None):
+            self.assertFalse(firstrun.cloud_offered())
