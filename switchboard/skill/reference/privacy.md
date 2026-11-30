@@ -15,6 +15,7 @@
 - To a key provider the person added: the requests sent through the keys gateway.
 - A look for a newer version: only with `switchboard update --check`, or once a day when turned on (`switchboard config set update_check daily`). It asks only the place an update would come from, for its version number.
 - For a preview of a published page: that page's own scripts, styles and fonts, from the code and font sites claude.ai allows.
+- With the cloud handoff on (`switchboard cloud setup`, off until set up), when a chat is carried on: to the place chosen, a copy of every folder the chat worked in (without files that usually hold a secret and, for E2B, what git ignores) and the chat's own file, which holds every tool's output. For E2B, the sandbox also gets the Claude Code token made for it with `claude setup-token` (never the person's Claude login: a login goes nowhere but Anthropic) and the GitHub sign-in `gh` has on the Mac, unless `GITHUB_TOKEN=none` in `~/.switchboard/e2b/keys.env`. For Claude's cloud: the folder as one commit on a branch of its own, pushed to the folder's `origin`, with a note of the chat.
 - Nothing else, besides the installer's downloads.
 
 ## What it keeps

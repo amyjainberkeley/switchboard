@@ -736,7 +736,8 @@ def setup_e2b(say, run=subprocess.run, secret=None, claude_token=None):
             return None
         keys['E2B_API_KEY'] = key
     if not keys.get('CLAUDE_CODE_OAUTH_TOKEN'):
-        say('Claude Code in the sandbox runs on your plan. A browser opens: approve there.')
+        say('Claude Code in the sandbox runs on your plan, with a token of its own, never your login (that stays on '
+            'this Mac). A browser opens once: approve there.')
         token = (claude_token or claude_setup_token)()
         if not token:
             say('No Claude Code token came back. Nothing was turned on; run switchboard cloud setup again.')
