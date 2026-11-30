@@ -158,13 +158,16 @@
                               helpers' cache re-stores, and on sets an hour cache for helpers
   switchboard awake --once [--json]
                               is Claude Code working, and what the power is (holds nothing)
-  switchboard cloud [setup | on [--environment ID | --run COMMAND | --ssh HOST [--with-secrets]] | off | now [--all]]
-                              setup: asks where your work goes (Claude's cloud, a machine of yours or one in your AWS
-                              account, another sandbox), checks it and turns it on; on: when the lid shuts on battery while a chat is working, a copy of the work goes on in a
-                              cloud session (claude --cloud), on a branch of its own; now: this session's chat (or
-                              this folder's newest), at once; now --all: every chat working now, all at once; --environment: a self-hosted environment of your own (ccpool_...); --ssh: a
-                              machine of yours (a Mac in the cloud, a Linux box), where the chat itself goes on;
-                              --run: any other sandbox, started by your command (E2B, Modal, Daytona)
+  switchboard cloud [now [--all]]
+                              the last moves of your work to the cloud, and where it goes; now: this session's chat
+                              (or this folder's newest) goes on in the cloud at once, as a 1:1 copy; --all: every chat
+                              working now, all at once
+  switchboard cloud setup | off
+                              setup asks where your work goes when the lid shuts (Claude's cloud, E2B, a machine of
+                              yours or one in your AWS account, another sandbox), checks it and turns it on
+  switchboard cloud on [--environment ID | --run COMMAND | --ssh HOST [--with-secrets]]
+                              the same, set by hand: a self-hosted Claude environment (ccpool_...), your own sandbox
+                              command, or a machine over SSH where the chat itself goes on
   switchboard config [--json] [--changed] [--as-commands]
                               every setting, grouped as on the page, with its value, its default and what it does;
                               --changed: only those you changed; --as-commands: those as the commands that set them
@@ -1774,8 +1777,8 @@ def cloud_command(args):
     elif args[:1] == ['on'] and (len(args) == 3 or secrets) and args[1] == '--ssh':
         ssh = args[2]
     elif args not in ([], ['on'], ['off'], ['now'], ['now', '--all'], ['setup']):
-        print('switchboard cloud [setup | on [--environment ID | --run COMMAND | --ssh HOST [--with-secrets]] | off | '
-              'now [--all]]')
+        print('switchboard cloud [now [--all]] | setup | off\n'
+              'switchboard cloud on [--environment ID | --run COMMAND | --ssh HOST [--with-secrets]]')
         return 2
     if args == ['setup']:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):

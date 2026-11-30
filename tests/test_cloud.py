@@ -264,7 +264,7 @@ class CloudTest(unittest.TestCase):
         return said, (lambda q: (said.append(q), left.pop(0))[1]), said.append
 
     def test_setup_picks_an_aws_instance_checks_it_and_turns_on(self):
-        listed = subprocess.CompletedProcess([], 0, stdout=b'i-0abc\tec2-1-2-3-4.compute.amazonaws.com\tLinux/UNIX\tbox\n'
+        listed = subprocess.CompletedProcess([], 0, stdout=b'i-0abc\tec2-1-2-3-4.compute.example\tLinux/UNIX\tbox\n'
                                                            b'i-0def\t\tLinux/UNIX\tprivate-only\n')
         hosts = []
 
@@ -273,9 +273,9 @@ class CloudTest(unittest.TestCase):
             return 'Linux' if script == 'uname -s' else 'claude\ntmux'
         said, ask, say = self._answers('3', '1', '', 'n')
         s = cloud.setup(ask=ask, say=say, run=lambda argv, **kw: listed, on=on)
-        self.assertEqual(s['ssh'], 'ec2-user@ec2-1-2-3-4.compute.amazonaws.com')
+        self.assertEqual(s['ssh'], 'ec2-user@ec2-1-2-3-4.compute.example')
         self.assertFalse(s['secrets'])
-        self.assertEqual(set(hosts), {'ec2-user@ec2-1-2-3-4.compute.amazonaws.com'})
+        self.assertEqual(set(hosts), {'ec2-user@ec2-1-2-3-4.compute.example'})
         self.assertFalse(any('private-only' in w for w in said))      # no public name: no row
 
     def test_setup_turns_nothing_on_when_the_machine_lacks_claude(self):

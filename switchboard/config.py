@@ -189,6 +189,11 @@ def _read_of(module, fn):
     return lambda f: read()
 
 
+def _cloud_on():
+    from . import cloud
+    return cloud.setting()['on']
+
+
 def _home_profile(f):
     return core.read_text(core.data_path('home-profile.txt')) or None
 
@@ -261,6 +266,10 @@ ROWS = (
         'Notifications are on.', _read_of('notify_hooks', 'done_on'), setter=_of('keep', 'notify_done_by_you'),
         page_why='the page has no row for it: switchboard notify done on|off sets it', file_key='notify_done',
         as_command=lambda v: 'switchboard notify done %s' % ('on' if v else 'off')),
+    Row('cloud', 'working', 'on-off', False, 'When the lid shuts on battery while a chat is working, a 1:1 copy of it '
+        'goes on in the cloud (switchboard cloud setup chooses where).', lambda f: _cloud_on(),
+        command='switchboard cloud setup|off', page_why='the page has no row for it yet', file_key='cloud',
+        as_command=lambda v: 'switchboard cloud %s' % ('setup' if v else 'off')),
     Row('statusline', 'code', 'on-off', False, 'The account, % left and refill time under each Claude Code window.',
         lambda f: f.statusline(), command='switchboard statusline on|off', page='statusLine',
         as_command=_on_off('statusline')),

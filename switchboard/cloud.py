@@ -650,8 +650,7 @@ def check_host(host, on=on_host):
     return [('ssh %s (%s)' % (host, system), True, ''),
             ('Claude Code there', 'claude' in have, 'Install it there and sign in: curl -fsSL https://claude.ai/install.sh'
              ' | bash, then claude'),
-            ('tmux there', 'tmux' in have, 'Install it there: %s' % ('brew install tmux' if system == 'Darwin' else
-                                                                    'sudo apt install tmux, or sudo dnf install tmux'))]
+            ('tmux there', 'tmux' in have, 'Install tmux there with its system\'s own installer')]
 
 
 def setup(ask=input, say=print, run=subprocess.run, on=on_host, secret=None, claude_token=None):
@@ -721,7 +720,7 @@ def setup_e2b(say, run=subprocess.run, secret=None, claude_token=None):
     import shutil
     node, npm = shutil.which('node'), shutil.which('npm')
     if not (node and npm):
-        say('E2B needs Node.js on this Mac: brew install node. Then run: switchboard cloud setup')
+        say('E2B needs Node.js on this Mac (nodejs.org). Then run: switchboard cloud setup')
         return None
     here = core.data_path(E2B_DIR)
     source = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sandboxes', 'e2b')
