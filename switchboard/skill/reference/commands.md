@@ -31,6 +31,7 @@ Every command of this version, with its words. `sb` is the same command, shorter
 - `switchboard leftovers`: the logins Switchboard keeps aside as recovery copies, and whether anything still needs each. It never shows a login.
 - `switchboard readings give`: this Mac's limits for each account as a small JSON document, with no login.
 - `switchboard awake --once`: whether Claude Code is working, and what the power is.
+- `switchboard cloud`: whether a working chat goes on in a cloud session when the lid shuts on battery, and where.
 - `switchboard update --check`: whether a newer version is out. It changes nothing.
 - `switchboard version`, `switchboard help`, `switchboard help all`.
 
@@ -54,6 +55,7 @@ Say the exact command and what it changes before you run it.
 - `switchboard move NAME N`: put an account at place N in the list. `switchboard swap NAME NAME`: two accounts change places.
 - `switchboard config set KEY VALUE` and `switchboard config unset KEY`: change a setting, or put its default back.
 - `switchboard statusline on` and `switchboard statusline off`: put Switchboard's status line in Claude Code's settings, or take it out. `on --replace` puts it in place of one of your own.
+- `switchboard cloud on`, `switchboard cloud on --environment ID`, `switchboard cloud on --run COMMAND` (any other sandbox, started by the person's own command) and `switchboard cloud off`: when the lid shuts on battery while a chat is working, a copy of the work (files, uncommitted changes and a note of the chat) is pushed to its own branch on `origin` and goes on in a cloud session. `switchboard cloud now`: this folder's newest chat, at once.
 - `switchboard notify on` and `switchboard notify off`: notifications on or off, with their three hooks in Claude Code's settings.
 - `switchboard notify done on` and `switchboard notify done off`: a notification when a turn of a minute or more ends, on or off. A new install has it off; "needs you" stays as it is.
 - `switchboard hooks on` and `switchboard hooks off`: the session hooks in Claude Code's settings, or out.

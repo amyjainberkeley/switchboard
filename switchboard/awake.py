@@ -251,6 +251,19 @@ class Awake(object):
                               'ago. After %d minutes with no write it counts as stuck.' % (_ago(newest), CAP // 60))
         return False, 'Claude Code finished; the last write was %s ago.' % _ago(newest)
 
+    def working_chats(self, now=None):
+        """The chat transcripts (projects/<folder>/<id>.jsonl, never a helper's own file deeper down) whose turn is
+        still going: written in the last FRESH seconds, or open (the same test as working())."""
+        now = self.clock() if now is None else now
+        root = os.path.normpath(self.transcripts.root)
+        out = []
+        for written, path in self.transcripts.recent(now, CAP)[:MAX_TAILS]:
+            if os.path.dirname(os.path.dirname(path)) != root:
+                continue
+            if now - written < FRESH or self._turn(path, written) == OPEN:
+                out.append(path)
+        return out
+
     def power(self):
         on_ac, pct = parse_batt(self.run(PMSET))
         return {'on_ac': on_ac, 'battery_pct': pct, 'lid_closed': parse_clamshell(self.run(IOREG))}

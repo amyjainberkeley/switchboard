@@ -2,6 +2,12 @@
 
 Every change people will notice, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- `switchboard cloud on`: when the lid shuts on battery while a Claude Code chat is still working, a copy of the work goes on in a cloud session (`claude --cloud`). The folder's files as they are now, uncommitted and untracked ones too (not what `.gitignore` leaves out, nor files that usually hold a secret), and a note of the chat go up as one commit on a branch of their own, `switchboard/cloud-<chat>`, on `origin`; your own branch, index and files are not touched. With no repository or no `origin`, only your last request goes. Off until you turn it on. `--environment ccpool_...` runs it on a self-hosted environment of your own instead of Anthropic's cloud, and `--run "COMMAND"` on any other sandbox (E2B, Modal, Daytona, a machine of your own): your command gets the repository, the copy's branch, the note and the first words in its environment, and the link it prints is the one you are given. `switchboard cloud now` sends this folder's newest chat at once and prints the session's link; a move made as the lid shut sends a notification with it.
+
 ## 1.0.0 (2026-11-27)
 
 Codex joins your Claude accounts in one list, Claude Code's sign-in is watched and kept, and routing can set the model each kind of work starts on.
