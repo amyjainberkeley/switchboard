@@ -158,11 +158,11 @@
                               helpers' cache re-stores, and on sets an hour cache for helpers
   switchboard awake --once [--json]
                               is Claude Code working, and what the power is (holds nothing)
-  switchboard cloud [setup | on [--environment ID | --run COMMAND | --ssh HOST [--with-secrets]] | off | now]
+  switchboard cloud [setup | on [--environment ID | --run COMMAND | --ssh HOST [--with-secrets]] | off | now [--all]]
                               setup: asks where your work goes (Claude's cloud, a machine of yours or one in your AWS
                               account, another sandbox), checks it and turns it on; on: when the lid shuts on battery while a chat is working, a copy of the work goes on in a
-                              cloud session (claude --cloud), on a branch of its own; now: this folder's newest chat,
-                              at once; --environment: a self-hosted environment of your own (ccpool_...); --ssh: a
+                              cloud session (claude --cloud), on a branch of its own; now: this session's chat (or
+                              this folder's newest), at once; now --all: every chat working now, all at once; --environment: a self-hosted environment of your own (ccpool_...); --ssh: a
                               machine of yours (a Mac in the cloud, a Linux box), where the chat itself goes on;
                               --run: any other sandbox, started by your command (E2B, Modal, Daytona)
   switchboard config [--json] [--changed] [--as-commands]
@@ -1773,20 +1773,39 @@ def cloud_command(args):
         run = args[2]
     elif args[:1] == ['on'] and (len(args) == 3 or secrets) and args[1] == '--ssh':
         ssh = args[2]
-    elif args not in ([], ['on'], ['off'], ['now'], ['setup']):
+    elif args not in ([], ['on'], ['off'], ['now'], ['now', '--all'], ['setup']):
         print('switchboard cloud [setup | on [--environment ID | --run COMMAND | --ssh HOST [--with-secrets]] | off | '
-              'now]')
+              'now [--all]]')
         return 2
     if args == ['setup']:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise SwitchError('switchboard cloud setup asks questions: run it in a terminal.')
         return 0 if cloud.setup() else 1
+    if args == ['now', '--all']:
+        from . import awake
+        s = cloud.setting()
+        chats = awake.Awake().working_chats()
+        if not chats:
+            print('No Claude Code chat is working right now.')
+            return 0
+        print('Carrying %d working chat%s at once...' % (len(chats), '' if len(chats) == 1 else 's'))
+        done = cloud.carry_all(chats, environment=s['environment'], run=s['run'], ssh=s['ssh'], secrets=s['secrets'])
+        for path, link in done:
+            facts = cloud.chat_facts(path) or {}
+            print('  %s  %s' % (os.path.basename(facts.get('cwd') or '?'), link or 'not started (switchboard log)'))
+        return 0 if all(link for _, link in done) else 1
     if args == ['now']:
-        path = cloud.newest_chat(os.getcwd())
+        path = cloud.this_session_chat() or cloud.newest_chat(os.getcwd())
         if not path:
             raise SwitchError('No Claude Code chat was started in this folder.')
         s = cloud.setting()
         link = cloud.carry(path, s['environment'], run=s['run'], ssh=s['ssh'], secrets=s['secrets'])
+        if not link and s['run']:
+            facts = cloud.chat_facts(path) or {}
+            raise SwitchError('Your sandbox command did not start a sandbox: %s.' % cloud.LAST_PROBLEM.get(
+                facts.get('session'), 'it printed nothing to say why'))
+        if not link and s['ssh']:
+            raise SwitchError('Nothing started on %s. See what is missing there: switchboard cloud setup' % s['ssh'])
         if not link:
             raise SwitchError('No cloud session was started. Claude Code must be signed in to claude.ai and trust this '
                               'folder (run claude here once), and the folder must not be / or your home folder.')
@@ -1808,12 +1827,14 @@ def cloud_command(args):
         print('Cloud handoff: on, to %s. When the lid shuts on battery while a chat is working, the folder and the chat '
               'itself are copied there over SSH and the chat goes on there%s.'
               % (s['ssh'], ', secrets included' if s['secrets'] else ''))
+    elif s['run']:
+        print('Cloud handoff: on. When the lid shuts on battery while a chat is working, it goes on in your sandbox, '
+              'started by: %s' % s['run'])
     else:
         print('Cloud handoff: on. When the lid shuts on battery while a chat is working, a copy of the work (files, '
               'uncommitted changes, and a note of the chat) is pushed to a branch of its own on origin, and it goes '
               'on in a cloud session %s. Anyone who can read origin can read that branch and its note.'
-              % ('in your sandbox, started by: %s' % s['run'] if s['run'] else
-                 'on your environment %s' % s['environment'] if s['environment'] else "on Anthropic's cloud"))
+              % ('on your environment %s' % s['environment'] if s['environment'] else "on Anthropic's cloud"))
     return 0
 
 

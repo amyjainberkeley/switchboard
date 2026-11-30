@@ -171,11 +171,11 @@ class CloudTest(unittest.TestCase):
         with open(os.path.join(self.work, 'app.py'), 'w') as f:
             f.write('v2 not committed\n')
         box = os.path.join(self.tmp, 'sandbox')
-        run = ('/bin/sh -c \'git clone -q -b "$SWITCHBOARD_CLOUD_BRANCH" "$SWITCHBOARD_CLOUD_REPO" %s && '
+        run = ('/bin/sh -c \'cp -R "$SWITCHBOARD_CLOUD_FOLDER" %s && '
                'test -n "$SWITCHBOARD_CLOUD_PROMPT" && test -f "$SWITCHBOARD_CLOUD_CHAT" && '
                'test "$SWITCHBOARD_CLOUD_CHAT_ID" = chat-1 && test -d "$SWITCHBOARD_CLOUD_FOLDER" && echo "Box ready: https://sandbox.example/box1"\'' % box)
         cloud.turn(True, run=run)
-        with unittest.mock.patch.object(cloud, '_note_blob', return_value=None):
+        with unittest.mock.patch.object(cloud, 'snapshot', side_effect=AssertionError('pushed')):
             links = cloud.tick(SHUT_ON_BATTERY, [self.chat])
         self.assertEqual(links, ['https://sandbox.example/box1'])
         with open(os.path.join(box, 'app.py')) as f:
@@ -187,7 +187,14 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(cloud.start_own(['/bin/sh', '-c', 'exit 0'], self.work, dict(os.environ)), 'started')
         self.assertEqual(cloud.start_own(['/bin/sh', '-c', 'echo made; echo "watch: box connect 1"'], self.work,
                                          dict(os.environ)), 'watch: box connect 1')
-        self.assertIsNone(cloud.start_own(['/bin/sh', '-c', 'exit 3'], self.work, dict(os.environ)))
+        self.assertIsNone(cloud.start_own(['/bin/sh', '-c', 'echo "no E2B key" >&2; exit 3'], self.work,
+                                          dict(os.environ), problem='c'))
+        self.assertEqual(cloud.LAST_PROBLEM['c'], 'it ended with 3: no E2B key')
+        cloud.start_own(['/bin/sh', '-c', 'echo "RangeError: too big" >&2; echo "Node.js v24" >&2; exit 1'], self.work,
+                        dict(os.environ), problem='e')
+        self.assertEqual(cloud.LAST_PROBLEM['e'], 'it ended with 1: RangeError: too big')
+        self.assertIsNone(cloud.start_own(['/bin/sleep', '5'], self.work, dict(os.environ), wait=0.5, problem='d'))
+        self.assertIn('still running', cloud.LAST_PROBLEM['d'])
 
     def _fake_remote(self, system):
         """An ssh that runs the remote side here, in a home of its own, and says it is `system`; tmux is recorded."""
@@ -292,6 +299,41 @@ class CloudTest(unittest.TestCase):
     def test_aws_users(self):
         self.assertEqual(cloud.aws_user('Linux/UNIX', 'ubuntu-dev'), 'ubuntu')
         self.assertEqual(cloud.aws_user('Linux/UNIX'), 'ec2-user')
+
+    def test_this_session_chat_is_found_by_its_id(self):
+        cfg = os.path.join(self.tmp, 'cfg')
+        os.makedirs(os.path.join(cfg, 'projects', '-a'))
+        target = os.path.join(cfg, 'projects', '-a', 'abcd1234-ef.jsonl')
+        open(target, 'w').close()
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': cfg}):
+            self.assertEqual(cloud.this_session_chat({'CLAUDE_CODE_SESSION_ID': 'abcd1234-ef'}), target)
+            self.assertIsNone(cloud.this_session_chat({'CLAUDE_CODE_SESSION_ID': '../../etc'}))
+            self.assertIsNone(cloud.this_session_chat({}))
+
+    def test_carry_all_runs_every_chat_at_once(self):
+        import threading
+        chats, folders = [], []
+        for n in range(30):
+            folder = os.path.join(self.tmp, 'p%d' % n)
+            os.makedirs(folder)
+            path = os.path.join(self.root, '-p%d.jsonl' % n)
+            with open(path, 'w') as f:
+                f.write(line('user', cwd=folder, message={'role': 'user', 'content': 'go %d' % n}))
+            chats.append(path)
+            folders.append(folder)
+        inside, most, lock = [0], [0], threading.Lock()
+
+        def start(argv, cwd):
+            with lock:
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+            threading.Event().wait(0.3)
+            with lock:
+                inside[0] -= 1
+            return 'https://claude.ai/code/session_%s' % os.path.basename(cwd)
+        done = cloud.carry_all(chats, claude='/bin/claude', start=start, snap=NO_COPY)
+        self.assertEqual([link for _, link in done], ['https://claude.ai/code/session_p%d' % n for n in range(30)])
+        self.assertEqual(most[0], 30)                    # all at once, not one after another
 
     def test_working_chats_skips_helpers_files(self):
         helper = awake.Awake(run=lambda cmd: '', root=self.root)

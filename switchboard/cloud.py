@@ -15,11 +15,10 @@ it be made (paths the chat names keep working), else to a folder of that name in
 secret stay behind unless `--with-secrets` (SECRET_NAMES). What runs on this Mac (a server, a database) does not
 move. That machine needs Claude Code signed in, and tmux; `ssh -t HOST tmux attach -t sb-<chat>` opens the chat there.
 
-Any other sandbox: `switchboard cloud on --run "COMMAND"`. After the copy is pushed, Switchboard runs your command (no
-shell; split as a shell would split it) in the chat's folder instead of `claude --cloud`, for up to START_WAIT
-seconds, with SWITCHBOARD_CLOUD_REPO (origin's address), SWITCHBOARD_CLOUD_BRANCH (the copy's branch, empty when none
-was pushed), SWITCHBOARD_CLOUD_NOTE (the note's path in that branch) and SWITCHBOARD_CLOUD_PROMPT (the words a cloud
-session would start with) in its environment, and, for a machine of your own that should be an exact copy,
+Any other sandbox: `switchboard cloud on --run "COMMAND"`. Switchboard runs your command at once (no shell; split as a
+shell would split it; nothing is pushed first, so nothing waits on GitHub) in the chat's folder instead of
+`claude --cloud`, for up to OWN_WAIT seconds, with SWITCHBOARD_CLOUD_REPO (origin's address) and
+SWITCHBOARD_CLOUD_PROMPT (the words a cloud session would start with) in its environment, and, for a machine of your own that should be an exact copy,
 SWITCHBOARD_CLOUD_FOLDER (the folder on this Mac), SWITCHBOARD_CLOUD_CHAT (the chat's own file) and
 SWITCHBOARD_CLOUD_CHAT_ID: copied into that machine's Claude Code folder, `claude --resume ID` goes on with the chat
 itself. Your command decides what it copies; the chat's file holds every tool's output as it was. The first https link it prints is the link you are given. Starting a
@@ -193,13 +192,9 @@ def tick(status, chats, claude=None, start=None, snap=None):
     s = setting()
     if not s['on'] or not (status.get('on_ac') is False and status.get('lid_closed') is True):
         return []
-    started = []
-    for path in chats:
-        link = carry(path, s['environment'], claude=claude, start=start, snap=snap, run=s['run'], ssh=s['ssh'],
-                     secrets=s['secrets'])
-        if link:
-            started.append(link)
-    return started
+    done = carry_all(chats, environment=s['environment'], claude=claude, start=start, snap=snap, run=s['run'],
+                     ssh=s['ssh'], secrets=s['secrets'])
+    return [link for _, link in done if link]
 
 
 def carry(path, environment=None, claude=None, start=None, snap=None, run=None, ssh=None, secrets=False):
@@ -223,13 +218,14 @@ def carry(path, environment=None, claude=None, start=None, snap=None, run=None, 
         else:
             remember(facts, link, ssh)
         return link
-    try:
-        copy = (snap or snapshot)(facts, path)
-    except Exception as e:  # noqa: BLE001 - the words alone still go
-        core.log('cloud copy not made (%s)' % type(e).__name__)
-        copy = None
+    copy = None
+    if not run:                         # your own command copies the folder itself: no push to wait on
+        try:
+            copy = (snap or snapshot)(facts, path)
+        except Exception as e:  # noqa: BLE001 - the words alone still go
+            core.log('cloud copy not made (%s)' % type(e).__name__)
     if run:
-        link = (start or start_own)(_split(run), facts['cwd'], own_env(facts, copy, path))
+        link = (start or start_own)(_split(run), facts['cwd'], own_env(facts, copy, path), problem=facts['session'])
     else:
         link = (start or start_cloud)(command(facts, environment, claude, copy), facts['cwd'])
     if not link:
@@ -260,7 +256,6 @@ def own_env(facts, copy, path=None):
     """What your own command is told (see the top of this file)."""
     origin = _git(facts['cwd'], 'remote', 'get-url', 'origin')
     return dict(os.environ, SWITCHBOARD_CLOUD_REPO=origin.decode().strip() if origin else '',
-                SWITCHBOARD_CLOUD_BRANCH=copy or '', SWITCHBOARD_CLOUD_NOTE=NOTE_NAME if copy else '',
                 SWITCHBOARD_CLOUD_PROMPT=description(facts, copy), SWITCHBOARD_CLOUD_FOLDER=facts['cwd'],
                 SWITCHBOARD_CLOUD_CHAT=path or '', SWITCHBOARD_CLOUD_CHAT_ID=facts['session'])
 
@@ -328,19 +323,27 @@ def start_ssh(host, facts, path, secrets=False, ssh='ssh', tar='/usr/bin/tar'):
 LINK_RE = re.compile(r'https://[^\s\'"<>]+')
 
 
-def start_own(argv, cwd, env, wait=None):
+def start_own(argv, cwd, env, wait=None, problem=None):
     """Your own command, to its end or `wait` seconds. The first https link it prints; when it printed none and ended
     well, its last line (how to open what it started, for `switchboard cloud` to list), else 'started'; or None."""
+    wait = OWN_WAIT if wait is None else wait
     try:
-        r = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=START_WAIT if wait is None else wait)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=wait)
+    except subprocess.TimeoutExpired:
+        LAST_PROBLEM[problem] = 'it was still running after %d minutes, so it was stopped' % (wait // 60)
+        return None
+    except OSError as e:
+        LAST_PROBLEM[problem] = 'it could not start (%s)' % (e.strerror or type(e).__name__)
         return None
     out = r.stdout.decode('utf-8', 'replace')
     m = LINK_RE.search(out)
     if m:
         return m.group(0)
     if r.returncode != 0:
+        said = [x.strip() for x in r.stderr.decode('utf-8', 'replace').splitlines() if x.strip()]
+        named = [x for x in said if re.search(r'error|missing|denied|not found|failed', x, re.I)]   # not a trailer line
+        last = (named or said)[-1:]
+        LAST_PROBLEM[problem] = 'it ended with %d%s' % (r.returncode, ': ' + last[0][:300] if last else '')
         return None
     lines = [x.strip() for x in out.splitlines() if x.strip()]
     return lines[-1][:300] if lines else 'started'
@@ -353,6 +356,8 @@ def start_own(argv, cwd, env, wait=None):
 SESSION_LINK_RE = re.compile(rb'https://claude\.ai/code/session_[A-Za-z0-9]+')
 TRUST_ASKED = b'Itrustthisfolder'           # the trust question's answer, with the screen's codes and spaces out
 START_WAIT = 120.0
+OWN_WAIT = 15 * 60.0            # your own command may pack and upload a large folder before its sandbox starts
+LAST_PROBLEM = {}               # chat id -> the last line your own command wrote to stderr when it failed
 
 
 def start_cloud(argv, cwd, wait=START_WAIT):
@@ -418,6 +423,42 @@ def newest_chat(folder):
     refs = claude_chats.chats(run.default_reach(), os.path.realpath(folder), time.time())
     refs = sorted(refs, key=lambda r: -(r.last_at or 0))
     return refs[0].path if refs else None
+
+
+SESSION_ID_RE = re.compile(r'^[A-Za-z0-9-]{8,64}$')
+
+
+def this_session_chat(env=None):
+    """The chat file of the Claude Code session this command runs inside (Claude Code 2.1.332 sets
+    CLAUDE_CODE_SESSION_ID in its shell), or None outside one. Several sessions in one folder: this one, not the
+    newest."""
+    from .providers import claude_chats, run
+    env = os.environ if env is None else env
+    sid = env.get('CLAUDE_CODE_SESSION_ID') or ''
+    if not SESSION_ID_RE.match(sid):
+        return None
+    projects = os.path.join(claude_chats.claude_dir(run.default_reach()), 'projects')
+    try:
+        folders = os.listdir(projects)
+    except OSError:
+        return None
+    for name in folders:
+        path = os.path.join(projects, name, sid + '.jsonl')
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def carry_all(paths, **settings):
+    """Carry every chat in `paths` at once, each on a thread of its own: no cap, as many as the sandbox takes.
+    Returns [(path, link or None)] in the order given."""
+    from concurrent.futures import ThreadPoolExecutor
+    paths = list(dict.fromkeys(paths))
+    if not paths:
+        return []
+    with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+        links = list(pool.map(lambda p: carry(p, **settings), paths))
+    return list(zip(paths, links))
 
 
 # ---------- the copy ----------
@@ -571,9 +612,9 @@ def setup(ask=input, say=print, run=subprocess.run, on=on_host):
         secrets = ask('Copy files that hold secrets (.env, keys) to that machine too? [y/N] ').strip().lower() == 'y'
         s = turn(True, ssh=host, secrets=secrets)
     elif pick == '3':
-        say('Your command runs in the chat\'s folder with SWITCHBOARD_CLOUD_REPO, SWITCHBOARD_CLOUD_BRANCH, '
-            'SWITCHBOARD_CLOUD_PROMPT, SWITCHBOARD_CLOUD_FOLDER and SWITCHBOARD_CLOUD_CHAT set; the first https link '
-            'it prints is your link.')
+        say('Your command runs in the chat\'s folder with SWITCHBOARD_CLOUD_FOLDER, SWITCHBOARD_CLOUD_CHAT, '
+            'SWITCHBOARD_CLOUD_CHAT_ID, SWITCHBOARD_CLOUD_REPO and SWITCHBOARD_CLOUD_PROMPT set; the first https link '
+            'it prints, or its last line, is how you open it. For E2B: docs/examples/e2b-start.mjs.')
         command_line = ask('The command: ').strip()
         if not runnable(command_line):
             say('That is not a command this Mac can run on its own (one program and its words, no && or |). '
