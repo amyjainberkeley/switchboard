@@ -19,7 +19,8 @@ Any other sandbox: `switchboard cloud on --run "COMMAND"`. Switchboard runs your
 shell would split it; nothing is pushed first, so nothing waits on GitHub) in the chat's folder instead of
 `claude --cloud`, for up to OWN_WAIT seconds, with SWITCHBOARD_CLOUD_REPO (origin's address) and
 SWITCHBOARD_CLOUD_PROMPT (the words a cloud session would start with) in its environment, and, for a machine of your own that should be an exact copy,
-SWITCHBOARD_CLOUD_FOLDER (the folder on this Mac), SWITCHBOARD_CLOUD_CHAT (the chat's own file) and
+SWITCHBOARD_CLOUD_FOLDER (the folder on this Mac), SWITCHBOARD_CLOUD_FOLDERS (every folder the chat's work ran in,
+one per line, that one first: work_folders()), SWITCHBOARD_CLOUD_CHAT (the chat's own file) and
 SWITCHBOARD_CLOUD_CHAT_ID: copied into that machine's Claude Code folder, `claude --resume ID` goes on with the chat
 itself. Your command decides what it copies; the chat's file holds every tool's output as it was. The first https link it prints is the link you are given. Starting a
 sandbox at E2B, Modal, Daytona, Codespaces or a machine of your own is that command's work, not Switchboard's.
@@ -151,6 +152,65 @@ def chat_facts(path, tail=TAIL):
     return facts if facts['cwd'] else None
 
 
+WORK_TAIL = 4 * 1024 * 1024     # how much of a chat's end to read for where its work ran
+CD_RE = re.compile(r'(?:^|[;&|(]\s*)cd\s+("[^"]+"|\'[^\']+\'|[^\s;&|)]+)')
+WRITES = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
+NOT_WORK = ('.claude', '.switchboard', '.switchboard-notes', '.codex', 'Library', '.ssh', '.config')
+
+
+def work_folders(path, facts, tail=WORK_TAIL):
+    """The folders the chat's work ran in, the one it started in first, then by how often its commands went there
+    (`cd /abs/path`) or it wrote files there: each the top of its git repository when it is in one. A chat started
+    in one folder often works in another (a git worktree, a second repository); its copy has to be there too. Never
+    / or the home folder itself, nor Claude Code's, Switchboard's or the system's own folders."""
+    import collections
+    home = os.path.realpath(os.path.expanduser('~'))
+    seen = collections.Counter()
+    try:
+        with open(path, 'rb') as f:
+            size = os.fstat(f.fileno()).st_size
+            f.seek(max(0, size - tail))
+            lines = f.read().split(b'\n')[1 if size > tail else 0:]
+    except OSError:
+        lines = []
+    for raw in lines:
+        if b'tool_use' not in raw:
+            continue
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        m = d.get('message') if isinstance(d, dict) and isinstance(d.get('message'), dict) else {}
+        for b in m.get('content') or []:
+            if not (isinstance(b, dict) and b.get('type') == 'tool_use' and isinstance(b.get('input'), dict)):
+                continue
+            given = b['input']
+            if b.get('name') in WRITES and isinstance(given.get('file_path') or given.get('notebook_path'), str):
+                seen[os.path.dirname(given.get('file_path') or given.get('notebook_path'))] += 1
+            if isinstance(given.get('command'), str):
+                for word in CD_RE.findall(given['command']):
+                    word = os.path.expanduser(word.strip('"\''))
+                    if os.path.isabs(word):
+                        seen[word] += 1
+    tops = collections.OrderedDict()
+    for folder, n in [(facts['cwd'], float('inf'))] + seen.most_common():
+        top = _top(folder, home)
+        if top:
+            tops[top] = tops.get(top, 0) + n
+    return [t for t, _ in sorted(tops.items(), key=lambda x: -x[1])]
+
+
+def _top(folder, home):
+    real = os.path.realpath(folder)
+    if not os.path.isdir(real) or real in ('/', home) or (home + os.sep).startswith(real.rstrip(os.sep) + os.sep):
+        return None
+    if real.startswith(home + os.sep) and real[len(home) + 1:].split(os.sep)[0] in NOT_WORK:
+        return None
+    top = _git(real, 'rev-parse', '--show-toplevel')
+    top = os.path.realpath(top.decode().strip()) if top else real
+    return None if top in ('/', home) else top
+
+
 def description(facts, copy=None):
     """The cloud session's first words: fixed words, where the copy is (copy: the branch snapshot() pushed) or the
     branch, and the last request with secrets taken out."""
@@ -257,6 +317,7 @@ def own_env(facts, copy, path=None):
     origin = _git(facts['cwd'], 'remote', 'get-url', 'origin')
     return dict(os.environ, SWITCHBOARD_CLOUD_REPO=origin.decode().strip() if origin else '',
                 SWITCHBOARD_CLOUD_PROMPT=description(facts, copy), SWITCHBOARD_CLOUD_FOLDER=facts['cwd'],
+                SWITCHBOARD_CLOUD_FOLDERS='\n'.join(work_folders(path, facts) if path else [facts['cwd']]),
                 SWITCHBOARD_CLOUD_CHAT=path or '', SWITCHBOARD_CLOUD_CHAT_ID=facts['session'])
 
 

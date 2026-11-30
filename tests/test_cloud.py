@@ -335,6 +335,19 @@ class CloudTest(unittest.TestCase):
         self.assertEqual([link for _, link in done], ['https://claude.ai/code/session_p%d' % n for n in range(30)])
         self.assertEqual(most[0], 30)                    # all at once, not one after another
 
+    def test_work_folders_follow_where_the_chat_worked(self):
+        other = os.path.join(self.tmp, 'worktree')
+        os.makedirs(os.path.join(other, 'web'))
+        git(other, 'init', '-q')
+        with open(self.chat, 'a') as f:
+            for cmd in ('cd %s/web && npm test' % other, 'cd %s && git status' % other, 'cd web', 'cd ~'):
+                f.write(line('assistant', message={'content': [{'type': 'tool_use', 'name': 'Bash',
+                                                                'input': {'command': cmd}}]}))
+            f.write(line('assistant', message={'content': [{'type': 'tool_use', 'name': 'Read',
+                                                            'input': {'file_path': '/etc/hosts'}}]}))
+        folders = cloud.work_folders(self.chat, cloud.chat_facts(self.chat))
+        self.assertEqual(folders, [os.path.realpath(self.work), os.path.realpath(other)])
+
     def test_working_chats_skips_helpers_files(self):
         helper = awake.Awake(run=lambda cmd: '', root=self.root)
         self.assertEqual(helper.working_chats(), [self.chat])
