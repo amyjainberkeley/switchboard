@@ -86,8 +86,9 @@ def turn(on, environment=None, run=None, ssh=None, secrets=False):
     or off. Returns setting()."""
     if environment is not None and not ENVIRONMENT_RE.match(environment):
         raise core.SwitchError('An environment id looks like ccpool_... (claude --help, --environment).')
-    if run is not None and not _split(run):
-        raise core.SwitchError('Give the command that starts your sandbox, in quotes: switchboard cloud on --run "..."')
+    if run is not None and not runnable(run):
+        raise core.SwitchError('The command must start with a program this Mac can run, with no shell words like && '
+                               'or |: switchboard cloud on --run "node ~/my-sandbox.mjs". For a shell line: sh -c "..."')
     if ssh is not None and not HOST_RE.match(ssh):
         raise core.SwitchError('Give the machine as user@host, or a name from ~/.ssh/config.')
     if not on:
@@ -96,6 +97,19 @@ def turn(on, environment=None, run=None, ssh=None, secrets=False):
         chosen = (('environment', environment), ('run', run), ('ssh', ssh), ('secrets', bool(ssh and secrets)))
         core.set_setting(KEY, dict({'on': True}, **{k: v for k, v in chosen if v}))
     return setting()
+
+
+SHELL_WORDS = ('&&', '||', '|', ';', '>', '>>', '<', '&')
+
+
+def runnable(run):
+    """The command splits, names a program found on the PATH or by its path, and holds no word only a shell reads."""
+    import shutil
+    words = _split(run)
+    if not words or any(w in SHELL_WORDS for w in words):
+        return False
+    first = os.path.expanduser(words[0])
+    return bool(shutil.which(first) or (os.path.isfile(first) and os.access(first, os.X_OK)))
 
 
 def _split(run):
@@ -315,15 +329,21 @@ LINK_RE = re.compile(r'https://[^\s\'"<>]+')
 
 
 def start_own(argv, cwd, env, wait=None):
-    """Your own command, to its end or `wait` seconds. The first https link it prints, 'started' when it printed
-    none and ended well, or None."""
+    """Your own command, to its end or `wait` seconds. The first https link it prints; when it printed none and ended
+    well, its last line (how to open what it started, for `switchboard cloud` to list), else 'started'; or None."""
     try:
         r = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                            timeout=START_WAIT if wait is None else wait)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    m = LINK_RE.search(r.stdout.decode('utf-8', 'replace'))
-    return m.group(0) if m else ('started' if r.returncode == 0 else None)
+    out = r.stdout.decode('utf-8', 'replace')
+    m = LINK_RE.search(out)
+    if m:
+        return m.group(0)
+    if r.returncode != 0:
+        return None
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    return lines[-1][:300] if lines else 'started'
 
 
 # Claude Code 2.1.332, with no terminal: "Error: --cloud requires an interactive terminal." In a pseudo-terminal it
@@ -555,7 +575,9 @@ def setup(ask=input, say=print, run=subprocess.run, on=on_host):
             'SWITCHBOARD_CLOUD_PROMPT, SWITCHBOARD_CLOUD_FOLDER and SWITCHBOARD_CLOUD_CHAT set; the first https link '
             'it prints is your link.')
         command_line = ask('The command: ').strip()
-        if not command_line:
+        if not runnable(command_line):
+            say('That is not a command this Mac can run on its own (one program and its words, no && or |). '
+                'Nothing was changed.')
             return None
         s = turn(True, run=command_line)
     else:

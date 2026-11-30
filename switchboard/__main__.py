@@ -1791,7 +1791,8 @@ def cloud_command(args):
             raise SwitchError('No cloud session was started. Claude Code must be signed in to claude.ai and trust this '
                               'folder (run claude here once), and the folder must not be / or your home folder.')
         print('This chat goes on on %s. Open it with: %s' % (s['ssh'], link) if s['ssh'] else
-              'A copy of this work went on in a cloud session: %s' % link if link != 'started' else
+              'A copy of this work went on in a cloud session: %s' % link if link.startswith('https://') else
+              'A copy of this work went to your sandbox: %s' % link if link != 'started' else
               'A copy of this work went to your sandbox; your command printed no link.')
         return 0
     s = cloud.turn(args[0] == 'on', env, run, ssh, secrets) if args else cloud.setting()

@@ -171,7 +171,7 @@ class CloudTest(unittest.TestCase):
         with open(os.path.join(self.work, 'app.py'), 'w') as f:
             f.write('v2 not committed\n')
         box = os.path.join(self.tmp, 'sandbox')
-        run = ('sh -c \'git clone -q -b "$SWITCHBOARD_CLOUD_BRANCH" "$SWITCHBOARD_CLOUD_REPO" %s && '
+        run = ('/bin/sh -c \'git clone -q -b "$SWITCHBOARD_CLOUD_BRANCH" "$SWITCHBOARD_CLOUD_REPO" %s && '
                'test -n "$SWITCHBOARD_CLOUD_PROMPT" && test -f "$SWITCHBOARD_CLOUD_CHAT" && '
                'test "$SWITCHBOARD_CLOUD_CHAT_ID" = chat-1 && test -d "$SWITCHBOARD_CLOUD_FOLDER" && echo "Box ready: https://sandbox.example/box1"\'' % box)
         cloud.turn(True, run=run)
@@ -185,6 +185,8 @@ class CloudTest(unittest.TestCase):
         with self.assertRaises(core.SwitchError):
             cloud.turn(True, run='   ')
         self.assertEqual(cloud.start_own(['/bin/sh', '-c', 'exit 0'], self.work, dict(os.environ)), 'started')
+        self.assertEqual(cloud.start_own(['/bin/sh', '-c', 'echo made; echo "watch: box connect 1"'], self.work,
+                                         dict(os.environ)), 'watch: box connect 1')
         self.assertIsNone(cloud.start_own(['/bin/sh', '-c', 'exit 3'], self.work, dict(os.environ)))
 
     def _fake_remote(self, system):
@@ -280,8 +282,12 @@ class CloudTest(unittest.TestCase):
         self.assertTrue(any('install.sh' in w for w in said))
 
     def test_setup_own_command(self):
-        said, ask, say = self._answers('3', 'e2b-start --template mine')
-        self.assertEqual(cloud.setup(ask=ask, say=say)['run'], 'e2b-start --template mine')
+        said, ask, say = self._answers('3', 'cd ~/x && python3 -m thing')
+        self.assertIsNone(cloud.setup(ask=ask, say=say))
+        said, ask, say = self._answers('3', 'sh -c "echo hi"')
+        self.assertEqual(cloud.setup(ask=ask, say=say)['run'], 'sh -c "echo hi"')
+        with self.assertRaises(core.SwitchError):
+            cloud.turn(True, run='no-such-program-here --go')
 
     def test_aws_users(self):
         self.assertEqual(cloud.aws_user('Linux/UNIX', 'ubuntu-dev'), 'ubuntu')
