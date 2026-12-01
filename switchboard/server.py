@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as StdThread
 from pwd import getpwuid
 from time import monotonic      # durations; a test that swaps this module's `time` never stops them
 
-from . import (artifacts, awake, browser, chats, claudecode, connect, core, engine, history, keep, lanes, linkapp,
+from . import (artifacts, awake, browser, chats, claudecode, cloud, connect, core, engine, history, keep, lanes, linkapp,
                memorypage, models, more, notify, plan, resume, statusline, term, usage)
 from . import signins
 from . import previews
@@ -981,6 +981,12 @@ def with_switch_lines(note, after):
     return note._replace(body=body)
 
 
+def _carry_to_cloud(status, chats):
+    for link in cloud.tick(status, chats):
+        log('a working chat went on in a cloud session as the lid shut on battery: %s' % link)
+        notify.send(notify.to_cloud(link), run=NOTIFY_RUN)
+
+
 def mac_tick(now=None):
     """Hold the Mac awake while Claude Code works, let go after; say "plug in" when it matters."""
     if core.DEMO:
@@ -996,6 +1002,11 @@ def mac_tick(now=None):
         status = status or helper.status(now)
         if helper.should_warn(status, now):
             notify.send(notify.plug_in(helper.warning), run=NOTIFY_RUN)
+    if cloud.setting()['on']:
+        status = status or helper.status(now)
+        chats = helper.working_chats(now)
+        if chats:                           # a start waits up to two minutes for its link: never in this loop
+            threading.Thread(target=_carry_to_cloud, args=(dict(status), chats), daemon=True).start()
     return status
 
 

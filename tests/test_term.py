@@ -688,6 +688,10 @@ class FirstRun(Sandbox):
         p = mock.patch.object(firstrun, 'router_parts', lambda: None)
         p.start()
         self.addCleanup(p.stop)
+        # nor the cloud step, which shows only where node is: tested in test_setup_first_run_terminal (TheCloudStep)
+        p = mock.patch.object(firstrun, 'cloud_offered', lambda: False)
+        p.start()
+        self.addCleanup(p.stop)
 
     def hooks(self):
         """How many of Switchboard's notification hooks are in the throwaway Claude Code settings file."""

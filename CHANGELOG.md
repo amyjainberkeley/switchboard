@@ -2,6 +2,12 @@
 
 Every change people will notice, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.0 (not released yet)
+
+### Added
+
+- `switchboard cloud`: a Claude Code chat goes on in a cloud sandbox, as itself, not a summary of it. `switchboard cloud now` moves the chat you run it in, `--all` every chat still working, all at once; `switchboard cloud on` moves the ones still working when the lid shuts on battery. Each move is a 1:1 copy of every folder the chat worked in (the folder it started in, the worktrees and repositories it went into), at the same paths: the same branch and commit, commits not pushed, changed, new and deleted files; not what `.gitignore` leaves out, nor files that usually hold a secret. `switchboard cloud setup`, and a step of the first run, set it up on E2B asking only for your E2B key; it also runs on Claude's cloud (`--environment`), any sandbox through a command of yours (`--run`) or a machine of yours over ssh (`--ssh`, in tmux). `switchboard cloud` lists the last moves with their links, and a move made as the lid shut sends a notification.
+
 ## 1.0.0 (2026-11-27)
 
 Codex joins your Claude accounts in one list, Claude Code's sign-in is watched and kept, and routing can set the model each kind of work starts on.

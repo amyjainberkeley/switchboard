@@ -198,6 +198,12 @@ def plug_in(reason):
     return Note('plug-in', 'Plug in your Mac', reason, None, PLUG_IN_EVERY)
 
 
+def to_cloud(link):
+    """From cloud.tick(): a working chat went on in a cloud session as the lid shut. Once per session. macOS does not
+    open a link from Switchboard's notifications, so the link is in the words; `switchboard log` keeps it too."""
+    return Note('cloud', 'Your work went on in the cloud', 'Open it at %s' % link, link, 0)
+
+
 DISK_FULL_EVERY = 6 * 3600
 # What waits while the disk is almost full (core.DISK_LOW), in the page's own names for those parts: no new previews
 # (previews._draw), and no new look at the artifacts, the chats or the week (server.tick, chats_tick, usage_view).
