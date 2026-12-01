@@ -99,6 +99,16 @@ Each move a check makes is in History as it happens: `switchboard log -f --json`
 | `switchboard log` | What happened, newest at the bottom: switches and why, keeps, auto-switch, limits, sign-ins, repairs and problems. It shows the last 20 lines; `-n N` shows N. `-f` follows it as it grows. `--json` prints each line as JSON. |
 | `switchboard usage` | Work over the last 7 days, as History on the page shows it. `--days N` (up to 366) changes the span. `--json` prints it as JSON. |
 
+## To the cloud
+
+| Command | What it does |
+|---|---|
+| `switchboard cloud` | The last chats moved to the cloud, with their links, and where moves go. |
+| `switchboard cloud setup` | Asks where your work goes (E2B, Claude's cloud, a machine of yours, your own command) and turns it on. For E2B it asks only for your E2B key. It asks questions, so run it in a terminal. |
+| `switchboard cloud now` | Moves the chat you run it in now, a 1:1 copy of every folder it worked in, at the same paths, and prints how to open it. `--all` moves every chat that is still working, all at once. |
+| `switchboard cloud on` | Moves a chat that is still working when the lid shuts on battery. `--environment ID` runs it on a self-hosted Claude environment, `--run COMMAND` on any sandbox through your own command, and `--ssh HOST` on a machine of yours, in tmux; `--with-secrets` sends files that usually hold a secret too. |
+| `switchboard cloud off` | Stops moving chats when the lid shuts. |
+
 ## Claude Code's settings
 
 | Command | What it does |

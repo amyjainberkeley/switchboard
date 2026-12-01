@@ -55,7 +55,7 @@ function tarList(cwd, files) {
     t.stdin.end(files.join('\0'))
   })
 }
-// https://github.com/owner/repo for any GitHub origin (ssh or https), else null.
+// The https address of a GitHub origin (given as ssh or https), else null.
 function githubUrl(origin) {
   const m = origin && origin.match(/github\.com[:/]+([^/]+)\/(.+?)(\.git)?\/?$/)
   return m ? `https://github.com/${m[1]}/${m[2]}.git` : null
@@ -104,7 +104,7 @@ const sh = (c, t = 600_000) => sbx.commands.run(c, { timeoutMs: t })
 await sbx.commands.run("mkdir -p /home/user/.sb", { timeoutMs: 30_000 })
 // git as you there: your name, and GitHub through the token when there is one.
 await sh([name && `git config --global user.name ${q(name)}`, email && `git config --global user.email ${q(email)}`,
-  github && `git config --global credential.helper store && printf '%s\\n' ${q(`https://x-access-token:${github}@github.com`)} > ~/.git-credentials && chmod 600 ~/.git-credentials`,
+  github && 'gh auth setup-git',      // git uses gh, which signs in with GH_TOKEN from the sandbox's environment
   'true'].filter(Boolean).join(' && '))
 
 async function place(r, n) {

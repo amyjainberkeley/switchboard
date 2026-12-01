@@ -171,7 +171,7 @@ class NoPage(Fresh):
 COMMANDS = ['2', 'switch', 'status', 'add', 'signin', 'remove', 'move', 'swap', 'leftovers', 'alias', 'run', 'folder',
             'folders', 'resume', 'auto', 'log', 'setup', 'page', 'menubar', 'use', 'current', 'update', 'open', 'owner',
             'pages', 'check', 'links', 'usage', 'chats', 'providers', 'continue', 'back', 'hand', 'allow', 'stay',
-            'order', 'do', 'route', 'routes', 'routing', 'awake', 'config', 'statusline', 'notify', 'hooks', 'skill', 'models',
+            'order', 'do', 'route', 'routes', 'routing', 'awake', 'cloud', 'config', 'statusline', 'notify', 'hooks', 'skill', 'models',
             'keys', 'claude', 'export', 'import', 'readings', 'doctor', 'demo', 'serve', 'version', 'about']
 HELP_LINES = inspect.cleandoc(cli.__doc__).splitlines()    # as Python 3.13 and newer keep it, on every Python
 MAIN_HELP = cli.__doc__.strip() + '\n'
